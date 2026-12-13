@@ -8,12 +8,17 @@ set -e
 WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${PORT:-8088}"
 DEADMAN="${REQUIRE_DEADMAN:-false}"
+LIDAR="${LIDAR_TYPE:-c1}"
 
-echo "[Plan A] Stopping conflicting factory handle_control processes (temporary, current session only)..."
+echo "[Plan A] Stopping conflicting factory/previous processes (current session only)..."
 pkill -f "Mcnamu_driver_M1" 2>/dev/null || true
 pkill -f "yahboom_joy_M1" 2>/dev/null || true
 pkill -f "yahboomcar_joy_launch.py" 2>/dev/null || true
 pkill -f "joy_node" 2>/dev/null || true
+pkill -f "sllidar_node" 2>/dev/null || true
+pkill -f "ydlidar_ros2_driver_node" 2>/dev/null || true
+pkill -f "ascamera_node" 2>/dev/null || true
+pkill -f "m1_workbench_bridge" 2>/dev/null || true
 sleep 1
 
 # Source ROS2 + Factory Drivers + This Independent Workspace
@@ -25,14 +30,14 @@ source "$WS_DIR/install/setup.bash"
 
 export ROS_DOMAIN_ID=61
 export ROBOT_TYPE=M1
-export RPLIDAR_TYPE=tmini
+export RPLIDAR_TYPE="$LIDAR"
 export CAMERA_TYPE=nuwa
 export INIT_SERVO_S1=90
 export INIT_SERVO_S2=30
 
-echo "[Plan A] Launching Rosmaster M1 Web SLAM & Telemetry Workbench (ROS_DOMAIN_ID=$ROS_DOMAIN_ID)..."
+echo "[Plan A] Launching Rosmaster M1 Web SLAM & Telemetry Workbench (LIDAR=$LIDAR, ROS_DOMAIN_ID=$ROS_DOMAIN_ID)..."
 ros2 launch m1_web_workbench m1_web_exhibition.launch.py \
-  http_port:="$PORT" require_deadman:="$DEADMAN" &
+  lidar_type:="$LIDAR" http_port:="$PORT" require_deadman:="$DEADMAN" &
 ROS_PID=$!
 
 trap 'echo "[Plan A] Shutting down..."; kill $ROS_PID 2>/dev/null || true; wait $ROS_PID 2>/dev/null || true' EXIT INT TERM

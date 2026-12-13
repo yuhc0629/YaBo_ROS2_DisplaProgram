@@ -15,7 +15,7 @@ import os
 from ament_index_python.packages import get_package_share_directory, get_package_share_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, LaunchConfigurationEquals
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
@@ -29,6 +29,9 @@ def generate_launch_description():
     web_dir = os.path.join(pkg_share, 'web')
 
     urdf_path = get_package_share_path('yahboomcar_description') / 'urdf/yahboomcar_M1.urdf.xacro'
+    sllidar_c1_launch = os.path.join(
+        get_package_share_directory('sllidar_ros2'), 'launch', 'sllidar_c1_launch.py'
+    )
     ydlidar_launch = os.path.join(
         get_package_share_directory('ydlidar_ros2_driver'), 'launch', 'ydlidar_launch.py'
     )
@@ -44,6 +47,9 @@ def generate_launch_description():
     robot_description = ParameterValue(Command(['xacro ', str(urdf_path)]), value_type=str)
 
     return LaunchDescription([
+        DeclareLaunchArgument('lidar_type', default_value='c1',
+                              choices=['c1', 'tmini'],
+                              description='LiDAR driver: c1 (Slamtec RPLIDAR C1) or tmini (YDLIDAR)'),
         DeclareLaunchArgument('enable_camera', default_value='true',
                               description='Launch Angstrong HP60C depth camera + vision node'),
         DeclareLaunchArgument('enable_slam', default_value='true',
@@ -86,8 +92,15 @@ def generate_launch_description():
             arguments=['0.081871', '0', '0.096136', '1.57', '3.1415', '1.57', 'camera_link', 'ascamera_hp60c_camera_link_0'],
         ),
 
-        # 4. YDLIDAR T-mini Pro Driver (/dev/rplidar -> /scan)
-        IncludeLaunchDescription(PythonLaunchDescriptionSource(ydlidar_launch)),
+        # 4. LiDAR Driver (defaults to verified Slamtec RPLIDAR C1 @ 460800)
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(sllidar_c1_launch),
+            condition=LaunchConfigurationEquals('lidar_type', 'c1'),
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(ydlidar_launch),
+            condition=LaunchConfigurationEquals('lidar_type', 'tmini'),
+        ),
 
         # 5. Cartographer 2D SLAM (10m exhibition hall config)
         Node(
