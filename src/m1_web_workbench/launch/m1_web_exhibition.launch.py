@@ -89,7 +89,7 @@ def generate_launch_description():
             package='tf2_ros',
             executable='static_transform_publisher',
             name='tf_camera_to_hp60c',
-            arguments=['0.081871', '0', '0.096136', '1.57', '3.1415', '1.57', 'camera_link', 'ascamera_hp60c_camera_link_0'],
+            arguments=['0', '0', '0', '1.570796', '3.141592', '1.570796', 'camera_Link', 'ascamera_hp60c_camera_link_0'],
         ),
 
         # 4. LiDAR Driver (defaults to verified Slamtec RPLIDAR C1 @ 460800)

@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Rosmaster M1 // RDK-X5 SLAM &amp; Telemetry Workbench</title>
+<title>Rosmaster M1 // RDK-X5 BPU × LiDAR Sensor Fusion Workbench</title>
 <style>
   :root {
-    --bg: #090d12; --panel: #10161f; --head: #151e2a; --border: #203042;
-    --text: #d6e4f0; --muted: #6e859c;
+    --bg: #080c11; --panel: #0f1620; --head: #141e2b; --border: #203144;
+    --text: #dce9f5; --muted: #7088a1;
     --cyan: #00e5ff; --green: #00e676; --amber: #ffb300; --red: #ff3d57; --purple: #b388ff;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
@@ -20,48 +20,51 @@
   .app { display: grid; grid-template-rows: 38px 1fr 26px; width: 100vw; height: 100vh; }
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 10px; background: #0d131c; border-bottom: 1px solid var(--border); gap: 8px;
+    padding: 0 10px; background: #0c121b; border-bottom: 1px solid var(--border); gap: 6px;
   }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); flex-shrink: 0; }
   .dot.offline { background: var(--red); box-shadow: 0 0 8px var(--red); }
   .badge { font-size: 10px; padding: 2px 6px; border: 1px solid var(--cyan); color: var(--cyan); background: rgba(0,229,255,0.08); }
-  .controls { display: flex; gap: 5px; }
+  .controls { display: flex; gap: 4px; flex-wrap: nowrap; }
   .btn {
-    background: #141e2b; color: var(--text); border: 1px solid var(--border);
-    padding: 3px 8px; font-family: inherit; font-size: 11px; cursor: pointer; border-radius: 2px;
+    background: #141f2d; color: var(--text); border: 1px solid var(--border);
+    padding: 3px 7px; font-family: inherit; font-size: 10.5px; cursor: pointer; border-radius: 2px; white-space: nowrap;
   }
   .btn:hover { border-color: var(--cyan); color: var(--cyan); }
   .btn.active { background: rgba(0,229,255,0.18); border-color: var(--cyan); color: var(--cyan); }
-  .pills { display: flex; align-items: center; gap: 6px; font-size: 11px; }
-  .pill { padding: 2px 7px; border: 1px solid var(--border); background: #0f1722; color: var(--muted); }
+  .pills { display: flex; align-items: center; gap: 5px; font-size: 10.5px; white-space: nowrap; }
+  .pill { padding: 2px 6px; border: 1px solid var(--border); background: #0f1722; color: var(--muted); }
   .pill.ok { border-color: rgba(0,230,118,0.5); color: var(--green); }
-  .pill.warn { border-color: rgba(255,179,0,0.6); color: var(--amber); }
+  .pill.cyan { border-color: rgba(0,229,255,0.55); color: var(--cyan); }
+  .pill.warn { border-color: rgba(255,179,0,0.65); color: var(--amber); background: rgba(255,179,0,0.08); }
   .pill.danger { border-color: rgba(255,61,87,0.7); color: var(--red); background: rgba(255,61,87,0.1); }
 
-  .workspace { display: grid; grid-template-columns: 1.85fr 1fr; gap: 6px; padding: 6px; min-height: 0; }
-  .right-col { display: grid; grid-template-rows: 1fr 1.12fr; gap: 6px; min-height: 0; }
+  .workspace { display: grid; grid-template-columns: 1.28fr 1fr; gap: 6px; padding: 6px; min-height: 0; }
+  .right-col { display: grid; grid-template-rows: 1.32fr 1fr; gap: 6px; min-height: 0; }
   .panel { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); position: relative; overflow: hidden; min-height: 0; }
   .panel-head {
     display: flex; align-items: center; justify-content: space-between;
     padding: 4px 8px; background: var(--head); border-bottom: 1px solid var(--border);
-    font-size: 11px; color: #9db4c9; flex-shrink: 0;
+    font-size: 11px; color: #9db4c9; flex-shrink: 0; gap: 6px;
   }
   .panel-head .tag { color: var(--cyan); font-weight: 700; }
   .panel-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   canvas { display: block; width: 100%; height: 100%; }
 
-  .hud-tl, .hud-bl, .hud-tr {
+  .hud-tl, .hud-bl, .hud-tr, .hud-br {
     position: absolute; pointer-events: none;
-    background: rgba(9,13,18,0.80); border: 1px solid rgba(32,48,66,0.9);
-    padding: 5px 8px; font-size: 11px; line-height: 1.45;
+    background: rgba(8,12,17,0.82); border: 1px solid rgba(32,49,68,0.92);
+    padding: 5px 8px; font-size: 10.5px; line-height: 1.42;
   }
   .hud-tl { top: 8px; left: 8px; }
   .hud-bl { bottom: 8px; left: 8px; color: var(--muted); }
   .hud-tr { top: 8px; right: 8px; text-align: right; }
+  .hud-br { bottom: 8px; right: 8px; text-align: right; }
   .kv span { color: var(--cyan); font-weight: 600; }
   .kv.g span { color: var(--green); }
   .kv.a span { color: var(--amber); }
+  .kv.r span { color: var(--red); }
 
   #visionImg { width: 100%; height: 100%; object-fit: contain; background: #070a0e; display: none; }
   #visionWait {
@@ -69,18 +72,29 @@
     align-items: center; justify-content: center; color: var(--muted); gap: 6px;
   }
 
-  .tele-grid { display: grid; grid-template-rows: 1fr 1fr 78px; gap: 4px; padding: 6px; height: 100%; }
-  .plot-box { position: relative; background: #0a0f16; border: 1px solid #1b2837; min-height: 0; }
+  .tele-grid { display: grid; grid-template-rows: 1fr 1fr 48px; gap: 4px; padding: 5px; height: 100%; }
+  .plot-box { position: relative; background: #090e15; border: 1px solid #1b2837; min-height: 0; }
   .plot-title { position: absolute; top: 3px; left: 6px; font-size: 10px; color: #8da6bd; z-index: 2; pointer-events: none; }
-  .plot-val { position: absolute; top: 3px; right: 6px; font-size: 10px; z-index: 2; pointer-events: none; }
-  .log-box { background: #070b10; border: 1px solid #1b2837; padding: 4px 6px; font-size: 10px; line-height: 1.38; color: #86a0b8; overflow: hidden; }
-  .log-box div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plot-val { position: absolute; top: 3px; right: 6px; font-size: 10px; z-index: 2; pointer-events: none; color: #cde1f2; }
+  .summary-box {
+    background: #070b10; border: 1px solid #1b2837; padding: 4px 6px;
+    font-size: 10px; line-height: 1.38; color: #86a0b8; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .summary-box div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .targets-line { color: var(--cyan); font-weight: 600; }
 
   .footer {
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 10px; background: #0c121a; border-top: 1px solid var(--border); font-size: 10px; color: var(--muted);
   }
   .footer strong { color: var(--text); }
+
+  @media (max-width: 1180px) {
+    .brand-title { display: none; }
+    .btn { padding: 2px 5px; font-size: 10px; }
+    .pill { padding: 2px 5px; font-size: 10px; }
+  }
 </style>
 </head>
 <body>
@@ -88,22 +102,25 @@
   <div class="topbar">
     <div class="brand">
       <div id="connDot" class="dot offline"></div>
-      <span>ROSMASTER M1 // RDK-X5 SLAM WORKBENCH</span>
+      <span class="brand-title">ROSMASTER M1 // </span><span>RDK-X5 BPU × LIDAR</span>
       <span id="modeBadge" class="badge">CONNECTING</span>
     </div>
 
     <div class="controls">
-      <button id="btn2D" class="btn" onclick="setView('2D')">[A] 2D SLAM</button>
-      <button id="btn3D" class="btn active" onclick="setView('3D')">[B] 3D CLOUD</button>
-      <button id="btnFollow" class="btn active" onclick="toggleFollow()">FOLLOW</button>
-      <button class="btn" onclick="clearTrail()">[X] CLEAR</button>
-      <button class="btn" onclick="cycleVision()">[Y] HP60C MODE</button>
+      <button id="btn2D" class="btn" onclick="setView('2D')">[A] 2D</button>
+      <button id="btn3D" class="btn active" onclick="setView('3D')">[B] 3D</button>
+      <button id="btnOrbit" class="btn active" onclick="toggleOrbit()">ORBIT</button>
+      <button class="btn" onclick="clearTrail()">[X] RE-BG</button>
+      <button class="btn" onclick="cycleVision()">[Y] VISION</button>
+      <button id="btnPatrol" class="btn" onclick="togglePatrol()">PATROL</button>
+      <button id="btnTele" class="btn" onclick="toggleTeleMode()">PLOT: CORRIDOR</button>
     </div>
 
     <div class="pills">
       <div id="pillVolt" class="pill ok">BAT --.-V</div>
       <div id="pillArm" class="pill danger">DRIVE: LOCKED</div>
-      <div id="pillGear" class="pill ok">G1 · 0.22m/s</div>
+      <div id="pillBpu" class="pill cyan">BPU --ms</div>
+      <div id="pillNear" class="pill ok">CORR --m</div>
       <div id="pillHz" class="pill">SCAN --Hz</div>
     </div>
   </div>
@@ -111,24 +128,24 @@
   <div class="workspace">
     <div class="panel">
       <div class="panel-head">
-        <span><span class="tag">SLAM &amp; LIDAR //</span> Cartographer /map + RPLIDAR C1 /scan + TF2</span>
-        <span id="viewHint">Drag: Orbit 3D · Wheel: Zoom · Fixed Frame: map</span>
+        <span><span class="tag">SENSOR FUSION //</span> RPLIDAR C1 + BPU 3D Projection + Cartographer</span>
+        <span id="viewHint">Fixed Frame: map · FOV + Dynamic Motion</span>
       </div>
       <div class="panel-body">
         <canvas id="slamCanvas"></canvas>
         <div class="hud-tl">
-          <div class="kv">POSE X: <span id="hudX">0.000</span> m &nbsp; Y: <span id="hudY">0.000</span> m</div>
-          <div class="kv g">YAW: <span id="hudYaw">0.0</span>° &nbsp; OMNI: <span id="hudVel">0.00 / 0.00</span> m/s</div>
-          <div class="kv a">LIDAR: <span id="hudPts">0</span> rays / <span id="hudTrail">0</span> accumulated</div>
+          <div class="kv">CORRIDOR L:<span id="secL">--</span>m · FWD:<span id="secF">--</span>m · R:<span id="secR">--</span>m</div>
+          <div class="kv g">DYN RAYS: <span id="hudDyn">0</span> · CLUSTERS: <span id="hudClus">0</span> · FUSED: <span id="hudFused">0</span></div>
+          <div class="kv a">LIDAR: <span id="hudPts">0</span> rays · POSE (<span id="hudX">0.00</span>,<span id="hudY">0.00</span>,<span id="hudYaw">0°</span>)</div>
         </div>
         <div class="hud-tr">
-          <div style="color:#00e5ff;font-weight:700;">TF2 TREE (M1)</div>
-          <div>map → odom → base_footprint</div>
-          <div>└─ base_link → laser (RPLIDAR C1)</div>
-          <div>└─ camera_link → hp60c_0</div>
+          <div style="color:#00e5ff;font-weight:700;">TF2 &amp; GIMBAL</div>
+          <div>map → base_link → laser (C1)</div>
+          <div>└─ camera_Link → hp60c_color_0</div>
+          <div id="hudGimbal" style="color:#00e676;">S1: 90° · S2: 30° · MANUAL</div>
         </div>
         <div class="hud-bl">
-          <div><span style="color:#ff5252;">■ X</span> <span style="color:#00e676;">■ Y</span> <span style="color:#448aff;">■ Z</span> &nbsp;|&nbsp; Grid: 1.0m &nbsp;|&nbsp; <span id="mapMeta">Map: waiting for /map...</span></div>
+          <div><span style="color:#00e5ff;">● Static</span> <span style="color:#ff5252;">● Moving</span> <span style="color:#00e676;">◆ Fused Target</span> · <span id="mapMeta">Map: --</span></div>
         </div>
       </div>
     </div>
@@ -136,37 +153,38 @@
     <div class="right-col">
       <div class="panel">
         <div class="panel-head">
-          <span><span class="tag">HP60C RGB-D //</span> Metric Depth Heatmap &amp; ORB Features</span>
+          <span><span class="tag">BPU × HP60C 3D //</span> <span id="visModeLbl">YOLOv8-Seg + Metric Depth</span></span>
           <span id="visHz">CAM --Hz</span>
         </div>
         <div class="panel-body">
-          <img id="visionImg" alt="HP60C Stream" />
+          <img id="visionImg" alt="HP60C BPU Fusion Stream" />
           <div id="visionWait">
-            <div style="color:#00e5ff;">Waiting for HP60C Depth Camera...</div>
-            <div style="font-size:10px;">/ascamera_hp60c/camera_publisher/depth0/image_raw</div>
+            <div style="color:#00e5ff;">Waiting for HP60C + RDK-X5 BPU...</div>
+            <div style="font-size:10px;">/ascamera_hp60c/camera_publisher/rgb0/image</div>
           </div>
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-head">
-          <span><span class="tag">TELEMETRY //</span> Mecanum PID Loop &amp; 9-Axis IMU</span>
-          <span id="hzDetail">VEL --Hz | IMU --Hz | MAP --Hz</span>
+          <span><span class="tag">TELEMETRY //</span> <span id="teleHeadLbl">Corridor Radar &amp; BPU Compute</span></span>
+          <span id="hzDetail">CAM --Hz | SCAN --Hz | MAP --Hz</span>
         </div>
         <div class="panel-body">
           <div class="tele-grid">
             <div class="plot-box">
-              <div class="plot-title">PID VELOCITY · <span style="color:#00e5ff;">--- cmd_vel.x</span> &nbsp;<span style="color:#00e676;">━ vel_raw.x</span></div>
-              <div class="plot-val" id="valVel">cmd 0.00 | act 0.00 m/s</div>
-              <canvas id="plotVel"></canvas>
+              <div class="plot-title" id="titleP1">CORRIDOR RANGE · <span style="color:#00e5ff;">━ LiDAR Front(m)</span> &nbsp;<span style="color:#00e676;">--- BPU Target(m)</span></div>
+              <div class="plot-val" id="valP1">-- m</div>
+              <canvas id="plot1"></canvas>
             </div>
             <div class="plot-box">
-              <div class="plot-title">9-AXIS IMU GYRO · <span style="color:#ffb300;">━ imu.gyro_z</span> &nbsp;<span style="color:#b388ff;">--- cmd_vel.wz</span></div>
-              <div class="plot-val" id="valImu">wz 0.00 rad/s</div>
-              <canvas id="plotImu"></canvas>
+              <div class="plot-title" id="titleP2">COMPUTE &amp; DYNAMICS · <span style="color:#b388ff;">━ BPU ms</span> &nbsp;<span style="color:#ffb300;">--- Dyn Rays</span></div>
+              <div class="plot-val" id="valP2">-- ms</div>
+              <canvas id="plot2"></canvas>
             </div>
-            <div class="log-box" id="logBox">
-              <div>[INIT] Connecting to ws://127.0.0.1:8088/ws ...</div>
+            <div class="summary-box">
+              <div class="targets-line" id="targetLine">CORRIDOR TARGETS: scanning...</div>
+              <div id="logLine">[INIT] Waiting for sensor fusion stream...</div>
             </div>
           </div>
         </div>
@@ -175,28 +193,38 @@
   </div>
 
   <div class="footer">
-    <div><strong>DRAGONRISE GAMEPAD:</strong> [Btn9] Unlock · L-Stick Omni(vx/vy) · R-Stick Yaw · D-Pad Gimbal · [L1] Gear · [A/B] 2D/3D · [X] Clear · [Y] Depth/ORB</div>
-    <div>Rosmaster M1 + RDK X5 (Plan A: Web Workbench)</div>
+    <div><strong>CONSOLE:</strong> [D-Pad] Gimbal · [R1] Center · [A/B] 2D/3D · [X] Re-Learn Bg · [Y] Vision Mode · [Btn9] Drive Lock</div>
+    <div>RDK-X5 BPU 5TOPS × RPLIDAR C1 × HP60C RGB-D</div>
   </div>
 </div>
 
 <script>
 let viewMode = '3D';
 let followRobot = true;
-let cam3D = { yaw: -0.78, pitch: 0.72, dist: 9.5, tx: 0, ty: 0 };
-let cam2D = { scale: 72, ox: 0, oy: 0 };
+let autoOrbit = true;
+let teleMode = 'CORRIDOR'; // 'CORRIDOR' | 'PID'
+let lastInteractTs = 0;
+
+let cam3D = { yaw: -0.45, pitch: 0.62, dist: 6.2, tx: 0, ty: 0 };
+let cam2D = { scale: 92, ox: 0, oy: 0 };
 let dragging = false, lastMouse = { x: 0, y: 0 };
 
 let pose = { x: 0, y: 0, yaw: 0, vx: 0, vy: 0, wz: 0 };
 let cmd = { vx: 0, vy: 0, wz: 0 };
 let imu = { wz: 0, az: 9.81 };
 let liveScan = [];
+let lidarInfo = { front: 9.9, left: 9.9, right: 9.9, min_dist: 9.9, dyn_rays: 0, dyn_nearest: null, clusters: [] };
+let visionMeta = { mode: 'BPU_RGBD_3D', bpu_ms: 0, fps: 0, nearest_m: null, gimbal_s1: 90, gimbal_s2: 30, targets: [] };
 let cloudTrail = [];
 let pathTrail = [];
 let mapData = null;
 let mapOffscreen = null;
 
 const MAX_PLOT = 140;
+const histLidarDist = new Array(MAX_PLOT).fill(4.0);
+const histCamDist = new Array(MAX_PLOT).fill(4.0);
+const histBpuMs = new Array(MAX_PLOT).fill(0);
+const histDynRays = new Array(MAX_PLOT).fill(0);
 const histCmdV = new Array(MAX_PLOT).fill(0);
 const histActV = new Array(MAX_PLOT).fill(0);
 const histImuW = new Array(MAX_PLOT).fill(0);
@@ -208,7 +236,7 @@ function connectWS() {
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
     document.getElementById('connDot').classList.remove('offline');
-    document.getElementById('modeBadge').textContent = 'M1 LIVE';
+    document.getElementById('modeBadge').textContent = 'FUSION LIVE';
   };
   ws.onclose = () => {
     document.getElementById('connDot').classList.add('offline');
@@ -224,19 +252,31 @@ function setView(m) {
   viewMode = m;
   document.getElementById('btn2D').classList.toggle('active', m === '2D');
   document.getElementById('btn3D').classList.toggle('active', m === '3D');
-  document.getElementById('viewHint').textContent = m === '3D'
-    ? 'Drag: Orbit 3D · Wheel: Zoom · Fixed Frame: map'
-    : 'Drag: Pan 2D · Wheel: Zoom · Fixed Frame: map';
 }
-function toggleFollow() {
-  followRobot = !followRobot;
-  document.getElementById('btnFollow').classList.toggle('active', followRobot);
+function toggleOrbit() {
+  autoOrbit = !autoOrbit;
+  document.getElementById('btnOrbit').classList.toggle('active', autoOrbit);
 }
-function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', name: 'CLEAR_TRAIL' }); }
+function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', name: 'RELEARN_BG' }); }
 function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
+function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
+function toggleTeleMode() {
+  teleMode = (teleMode === 'CORRIDOR') ? 'PID' : 'CORRIDOR';
+  updatePlotTitles();
+}
 
-function escapeHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function updatePlotTitles() {
+  document.getElementById('btnTele').textContent = `PLOT: ${teleMode}`;
+  document.getElementById('btnTele').classList.toggle('active', teleMode === 'PID');
+  if (teleMode === 'CORRIDOR') {
+    document.getElementById('teleHeadLbl').textContent = 'Corridor Radar & BPU Compute';
+    document.getElementById('titleP1').innerHTML = 'CORRIDOR RANGE · <span style="color:#00e5ff;">━ LiDAR(m)</span> &nbsp;<span style="color:#00e676;">--- BPU 3D(m)</span>';
+    document.getElementById('titleP2').innerHTML = 'COMPUTE &amp; DYNAMICS · <span style="color:#b388ff;">━ BPU ms</span> &nbsp;<span style="color:#ffb300;">--- Dyn Rays</span>';
+  } else {
+    document.getElementById('teleHeadLbl').textContent = 'Mecanum PID Loop & 9-Axis IMU';
+    document.getElementById('titleP1').innerHTML = 'PID VELOCITY · <span style="color:#00e5ff;">--- cmd_vel.x</span> &nbsp;<span style="color:#00e676;">━ vel_raw.x</span>';
+    document.getElementById('titleP2').innerHTML = '9-AXIS IMU GYRO · <span style="color:#ffb300;">━ imu.gyro_z</span> &nbsp;<span style="color:#b388ff;">--- cmd_vel.wz</span>';
+  }
 }
 
 function handlePacket(pkt) {
@@ -246,11 +286,24 @@ function handlePacket(pkt) {
     const last = pathTrail[pathTrail.length - 1];
     if (!last || Math.hypot(pose.x - last[0], pose.y - last[1]) > 0.04) {
       pathTrail.push([pose.x, pose.y]);
-      if (pathTrail.length > 800) pathTrail.shift();
+      if (pathTrail.length > 600) pathTrail.shift();
     }
   }
   if (pkt.cmd) cmd = pkt.cmd;
   if (pkt.imu) imu = pkt.imu;
+  if (pkt.lidar) lidarInfo = pkt.lidar;
+  if (pkt.vision) visionMeta = pkt.vision;
+
+  // Auto-switch telemetry if car is actively moving fast, else stay on user choice
+  const lNear = lidarInfo.dyn_nearest !== null && lidarInfo.dyn_nearest !== undefined
+    ? lidarInfo.dyn_nearest : Math.min(5.0, lidarInfo.front || 5.0);
+  const cNear = visionMeta.nearest_m !== null && visionMeta.nearest_m !== undefined
+    ? Math.min(5.0, visionMeta.nearest_m) : 5.0;
+
+  histLidarDist.push(lNear); histLidarDist.shift();
+  histCamDist.push(cNear); histCamDist.shift();
+  histBpuMs.push(visionMeta.bpu_ms || 0); histBpuMs.shift();
+  histDynRays.push(Math.min(45, lidarInfo.dyn_rays || 0)); histDynRays.shift();
 
   histCmdV.push(cmd.vx || 0); histCmdV.shift();
   histActV.push(pose.vx || 0); histActV.shift();
@@ -267,11 +320,11 @@ function handlePacket(pkt) {
     liveScan = pkt.scan;
     const now = performance.now();
     const c = Math.cos(pose.yaw), s = Math.sin(pose.yaw);
-    for (let i = 0; i < liveScan.length; i += 2) {
+    for (let i = 0; i < liveScan.length; i += 3) {
       const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
       cloudTrail.push([pose.x + lx * c - ly * s, pose.y + lx * s + ly * c, r, now]);
     }
-    if (cloudTrail.length > 4200) cloudTrail.splice(0, cloudTrail.length - 4200);
+    if (cloudTrail.length > 2600) cloudTrail.splice(0, cloudTrail.length - 2600);
   }
 
   if (pkt.map) {
@@ -289,40 +342,92 @@ function handlePacket(pkt) {
 
   if (pkt.teleop) {
     const pa = document.getElementById('pillArm');
-    if (!pkt.teleop.connected) { pa.textContent = 'JOY: WAIT'; pa.className = 'pill warn'; }
+    if (!pkt.teleop.connected) { pa.textContent = 'JOY: IDLE'; pa.className = 'pill'; }
     else if (pkt.teleop.deadman) { pa.textContent = 'DRIVE: ARMED'; pa.className = 'pill ok'; }
     else { pa.textContent = 'DRIVE: LOCKED'; pa.className = 'pill danger'; }
-    document.getElementById('pillGear').textContent =
-      `G${pkt.teleop.gear || 1} · ${Number(pkt.teleop.v_max || 0.22).toFixed(2)}m/s`;
+
+    const s1 = pkt.teleop.gimbal_s1 ?? visionMeta.gimbal_s1 ?? 90;
+    const s2 = pkt.teleop.gimbal_s2 ?? visionMeta.gimbal_s2 ?? 30;
+    const pat = Boolean(pkt.teleop.patrol);
+    document.getElementById('btnPatrol').classList.toggle('active', pat);
+    document.getElementById('hudGimbal').textContent = `S1:${s1}° · S2:${s2}° · ${pat ? 'AUTO-PATROL' : 'MANUAL'}`;
   }
+
+  const bpuMs = Number(visionMeta.bpu_ms || 0);
+  document.getElementById('pillBpu').textContent = bpuMs > 0 ? `BPU ${bpuMs.toFixed(1)}ms` : 'BPU STANDBY';
+
+  const bestNear = Math.min(lNear, cNear);
+  const pn = document.getElementById('pillNear');
+  if (bestNear < 4.9) {
+    pn.textContent = `CORR ${bestNear.toFixed(2)}m`;
+    pn.className = bestNear < 0.85 ? 'pill danger' : (bestNear < 1.65 ? 'pill warn' : 'pill ok');
+  } else {
+    pn.textContent = 'CORR CLEAR';
+    pn.className = 'pill ok';
+  }
+
+  const visModeMap = {
+    'BPU_RGBD_3D': 'YOLOv8-Seg × Metric Depth',
+    'SPLIT_FUSION': 'Split RGB-BPU × TURBO Depth',
+    'DEPTH_HEATMAP': 'HP60C Metric Depth Heatmap',
+    'ORB_FEATURES': 'VSLAM ORB Feature Extraction',
+  };
+  document.getElementById('visModeLbl').textContent = visModeMap[visionMeta.mode] || visionMeta.mode;
 
   if (pkt.hz) {
     document.getElementById('pillHz').textContent = `SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz`;
     document.getElementById('visHz').textContent = `CAM ${(pkt.hz.vision || 0).toFixed(1)}Hz`;
     document.getElementById('hzDetail').textContent =
-      `VEL ${(pkt.hz.vel || 0).toFixed(0)}Hz | IMU ${(pkt.hz.imu || 0).toFixed(0)}Hz | MAP ${(pkt.hz.map || 0).toFixed(1)}Hz`;
+      `CAM ${(pkt.hz.vision || 0).toFixed(1)}Hz | SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz | MAP ${(pkt.hz.map || 0).toFixed(1)}Hz`;
+  }
+
+  const targets = visionMeta.targets || [];
+  const fusedCnt = targets.filter(t => t.fused).length;
+  document.getElementById('secL').textContent = (lidarInfo.left < 9) ? lidarInfo.left.toFixed(2) : '>9';
+  document.getElementById('secF').textContent = (lidarInfo.front < 9) ? lidarInfo.front.toFixed(2) : '>9';
+  document.getElementById('secR').textContent = (lidarInfo.right < 9) ? lidarInfo.right.toFixed(2) : '>9';
+  document.getElementById('hudDyn').textContent = lidarInfo.dyn_rays || 0;
+  document.getElementById('hudClus').textContent = (lidarInfo.clusters || []).length;
+  document.getElementById('hudFused').textContent = fusedCnt;
+  document.getElementById('hudPts').textContent = liveScan.length;
+  document.getElementById('hudX').textContent = pose.x.toFixed(2);
+  document.getElementById('hudY').textContent = pose.y.toFixed(2);
+  document.getElementById('hudYaw').textContent = `${(pose.yaw * 180 / Math.PI).toFixed(0)}°`;
+
+  if (teleMode === 'CORRIDOR') {
+    const ls = lidarInfo.dyn_nearest !== null && lidarInfo.dyn_nearest !== undefined
+      ? `DYN ${lidarInfo.dyn_nearest.toFixed(2)}m` : `FWD ${(lidarInfo.front||0).toFixed(2)}m`;
+    const cs = visionMeta.nearest_m !== null && visionMeta.nearest_m !== undefined
+      ? `CAM ${visionMeta.nearest_m.toFixed(2)}m` : 'CAM --';
+    document.getElementById('valP1').textContent = `${ls} | ${cs}`;
+    document.getElementById('valP2').textContent = `${bpuMs.toFixed(1)}ms | ${lidarInfo.dyn_rays || 0} dyn`;
+  } else {
+    document.getElementById('valP1').textContent = `cmd ${(cmd.vx||0).toFixed(2)} | act ${(pose.vx||0).toFixed(2)} m/s`;
+    document.getElementById('valP2').textContent = `wz ${(imu.wz||0).toFixed(2)} rad/s`;
+  }
+
+  if (targets.length) {
+    const chips = targets.slice(0, 4).map(t => {
+      const d = t.dist !== null ? `${t.dist.toFixed(2)}m` : `${Math.round((t.conf||0)*100)}%`;
+      return `${t.cls} ${d}${t.fused ? '[FUSED]' : ''}`;
+    }).join(' · ');
+    document.getElementById('targetLine').textContent = `CORRIDOR TARGETS (${targets.length}): ${chips}`;
+  } else {
+    document.getElementById('targetLine').textContent =
+      `CORRIDOR TARGETS (0): waiting in FOV · LiDAR front ${(lidarInfo.front||0).toFixed(2)}m`;
   }
 
   if (pkt.logs && pkt.logs.length) {
-    document.getElementById('logBox').innerHTML = pkt.logs.slice(-4).map(l => `<div>${escapeHtml(l)}</div>`).join('');
+    document.getElementById('logLine').textContent = pkt.logs[pkt.logs.length - 1];
   }
 
   if (pkt.ui_cmds) {
     for (const c of pkt.ui_cmds) {
       if (c === 'VIEW_2D') setView('2D');
       else if (c === 'VIEW_3D') setView('3D');
-      else if (c === 'CLEAR_TRAIL') { cloudTrail = []; pathTrail = []; }
+      else if (c === 'CLEAR_TRAIL' || c === 'RELEARN_BG') { cloudTrail = []; pathTrail = []; }
     }
   }
-
-  document.getElementById('hudX').textContent = pose.x.toFixed(3);
-  document.getElementById('hudY').textContent = pose.y.toFixed(3);
-  document.getElementById('hudYaw').textContent = (pose.yaw * 180 / Math.PI).toFixed(1);
-  document.getElementById('hudVel').textContent = `${(pose.vx||0).toFixed(2)} / ${(pose.vy||0).toFixed(2)}`;
-  document.getElementById('hudPts').textContent = liveScan.length;
-  document.getElementById('hudTrail').textContent = cloudTrail.length;
-  document.getElementById('valVel').textContent = `cmd ${(cmd.vx||0).toFixed(2)} | act ${(pose.vx||0).toFixed(2)} m/s`;
-  document.getElementById('valImu').textContent = `wz ${(imu.wz||0).toFixed(2)} rad/s | yaw ${(pose.yaw*180/Math.PI).toFixed(0)}°`;
 }
 
 function buildMapTexture(m) {
@@ -335,8 +440,8 @@ function buildMapTexture(m) {
     for (let gx = 0; gx < m.w; gx++) {
       const ch = cells[gy * m.w + gx];
       const idx = ((m.h - 1 - gy) * m.w + gx) * 4;
-      if (ch === '#') { d[idx]=220; d[idx+1]=248; d[idx+2]=255; d[idx+3]=225; }
-      else if (ch === '.') { d[idx]=26; d[idx+1]=44; d[idx+2]=62; d[idx+3]=170; }
+      if (ch === '#') { d[idx]=210; d[idx+1]=244; d[idx+2]=255; d[idx+3]=210; }
+      else if (ch === '.') { d[idx]=24; d[idx+1]=40; d[idx+2]=58; d[idx+3]=155; }
       else { d[idx+3]=0; }
     }
   }
@@ -344,29 +449,32 @@ function buildMapTexture(m) {
 }
 
 const slamCanvas = document.getElementById('slamCanvas');
-slamCanvas.addEventListener('mousedown', e => { dragging = true; lastMouse = { x: e.clientX, y: e.clientY }; });
+slamCanvas.addEventListener('mousedown', e => {
+  dragging = true; lastInteractTs = performance.now();
+  lastMouse = { x: e.clientX, y: e.clientY };
+});
 window.addEventListener('mouseup', () => dragging = false);
 window.addEventListener('mousemove', e => {
   if (!dragging) return;
+  lastInteractTs = performance.now();
   const dx = e.clientX - lastMouse.x, dy = e.clientY - lastMouse.y;
   lastMouse = { x: e.clientX, y: e.clientY };
   if (viewMode === '3D') {
     cam3D.yaw -= dx * 0.008;
     cam3D.pitch = Math.max(0.18, Math.min(1.48, cam3D.pitch + dy * 0.008));
   } else {
-    followRobot = false; document.getElementById('btnFollow').classList.remove('active');
-    cam2D.ox += dx; cam2D.oy += dy;
+    followRobot = false; cam2D.ox += dx; cam2D.oy += dy;
   }
 });
 slamCanvas.addEventListener('wheel', e => {
-  e.preventDefault();
-  if (viewMode === '3D') cam3D.dist = Math.max(3.0, Math.min(24.0, cam3D.dist * (e.deltaY > 0 ? 1.09 : 0.92)));
-  else cam2D.scale = Math.max(24, Math.min(180, cam2D.scale * (e.deltaY > 0 ? 0.91 : 1.1)));
+  e.preventDefault(); lastInteractTs = performance.now();
+  if (viewMode === '3D') cam3D.dist = Math.max(2.6, Math.min(20.0, cam3D.dist * (e.deltaY > 0 ? 1.09 : 0.92)));
+  else cam2D.scale = Math.max(24, Math.min(200, cam2D.scale * (e.deltaY > 0 ? 0.91 : 1.1)));
 }, { passive: false });
 
 function rangeColor(r, alpha = 1) {
-  const hue = 15 + Math.max(0, Math.min(1, r / 7.5)) * 215;
-  return `hsla(${hue}, 95%, 58%, ${alpha})`;
+  const hue = 175 + Math.max(0, Math.min(1, r / 6.5)) * 55;
+  return `hsla(${hue}, 95%, 56%, ${alpha})`;
 }
 function resizeCanvas(c) {
   const rect = c.getBoundingClientRect();
@@ -382,7 +490,7 @@ function render2D(ctx, w, h) {
   const cy = h * 0.5 + (followRobot ? pose.y * s : cam2D.oy);
   const toScr = (wx, wy) => [cx + wx * s, cy - wy * s];
 
-  ctx.strokeStyle = 'rgba(46,72,98,0.35)'; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.strokeStyle = 'rgba(42,68,94,0.34)'; ctx.lineWidth = 1; ctx.beginPath();
   for (let g = -12; g <= 12; g++) {
     const [sx] = toScr(g, 0); ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
     const [, sy] = toScr(0, g); ctx.moveTo(0, sy); ctx.lineTo(w, sy);
@@ -395,40 +503,65 @@ function render2D(ctx, w, h) {
     ctx.drawImage(mapOffscreen, mx, myTop, mapData.w * mapData.res * s, mapData.h * mapData.res * s);
   }
 
-  const now = performance.now();
-  for (let i = 0; i < cloudTrail.length; i++) {
-    const p = cloudTrail[i], age = (now - p[3]) / 14000;
-    if (age > 1) continue;
-    const [sx, sy] = toScr(p[0], p[1]);
-    ctx.fillStyle = `rgba(0,210,255,${(1 - age) * 0.45})`;
-    ctx.fillRect(sx - 1.2, sy - 1.2, 2.4, 2.4);
-  }
-
-  if (pathTrail.length > 1) {
-    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 2; ctx.beginPath();
-    for (let i = 0; i < pathTrail.length; i++) {
-      const [sx, sy] = toScr(pathTrail[i][0], pathTrail[i][1]);
-      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-    }
-    ctx.stroke();
-  }
-
+  // Camera FOV cone in world coords
   const [rx, ry] = toScr(pose.x, pose.y);
   const cY = Math.cos(pose.yaw), sY = Math.sin(pose.yaw);
+  const gYaw = ((visionMeta.gimbal_s1 ?? 90) - 90) * Math.PI / 180;
+  const aimYaw = pose.yaw + gYaw;
+  const fovHalf = 29 * Math.PI / 180;
+  const fovLen = 4.2 * s;
+  ctx.fillStyle = 'rgba(0,229,255,0.08)';
+  ctx.strokeStyle = 'rgba(0,229,255,0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(rx, ry);
+  ctx.arc(rx, ry, fovLen, -(aimYaw + fovHalf), -(aimYaw - fovHalf), false);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
   for (let i = 0; i < liveScan.length; i++) {
-    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
+    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2], dyn = liveScan[i][3];
     const [px, py] = toScr(pose.x + lx * cY - ly * sY, pose.y + lx * sY + ly * cY);
-    ctx.fillStyle = rangeColor(r, 0.95);
-    ctx.fillRect(px - 2, py - 2, 4, 4);
+    if (dyn) {
+      ctx.fillStyle = '#ff5252';
+      ctx.fillRect(px - 3.2, py - 3.2, 6.4, 6.4);
+    } else {
+      ctx.fillStyle = rangeColor(r, 0.90);
+      ctx.fillRect(px - 2, py - 2, 4, 4);
+    }
+  }
+
+  // Draw LiDAR dynamic clusters
+  const clusters = lidarInfo.clusters || [];
+  for (const cl of clusters) {
+    if (!cl.dynamic) continue;
+    const wx = pose.x + cl.x * cY - cl.y * sY, wy = pose.y + cl.x * sY + cl.y * cY;
+    const [px, py] = toScr(wx, wy);
+    ctx.strokeStyle = 'rgba(255,179,0,0.85)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(px, py, Math.max(8, cl.width * 0.5 * s), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // Draw BPU+LiDAR Fused 3D Targets
+  const targets = visionMeta.targets || [];
+  for (const t of targets) {
+    if (t.bx === null || t.by === null) continue;
+    const wx = pose.x + t.bx * cY - t.by * sY, wy = pose.y + t.bx * sY + t.by * cY;
+    const [px, py] = toScr(wx, wy);
+    const col = t.fused ? '#00e676' : '#00e5ff';
+    ctx.fillStyle = col; ctx.strokeStyle = '#080c11'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const lbl = `${t.cls.toUpperCase()} ${t.dist.toFixed(2)}m${t.fused ? '·FUSED' : ''}`;
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.fillStyle = col;
+    ctx.fillText(lbl, px + 9, py + 4);
   }
 
   ctx.save(); ctx.translate(rx, ry); ctx.rotate(-pose.yaw);
-  const rw = 0.26 * s, rh = 0.22 * s;
+  const rw = 0.28 * s, rh = 0.22 * s;
   ctx.fillStyle = 'rgba(16,26,38,0.92)'; ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 2;
   ctx.fillRect(-rw/2, -rh/2, rw, rh); ctx.strokeRect(-rw/2, -rh/2, rw, rh);
-  ctx.beginPath(); ctx.arc(0, 0, Math.max(4, 0.045 * s), 0, Math.PI * 2); ctx.fillStyle = '#ffb300'; ctx.fill();
-  ctx.strokeStyle = '#ff5252'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(rw * 1.15, 0); ctx.stroke();
-  ctx.strokeStyle = '#00e676'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -rh * 1.15); ctx.stroke();
+  ctx.strokeStyle = '#ff5252'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(rw * 1.1, 0); ctx.stroke();
+  ctx.strokeStyle = '#00e676'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -rh * 1.1); ctx.stroke();
   ctx.restore();
 }
 
@@ -439,7 +572,7 @@ function render3D(ctx, w, h) {
   const camY = ty + dist * Math.cos(cpitch) * Math.sin(cyaw);
   const camZ = dist * Math.sin(cpitch);
 
-  let fx = tx - camX, fy = ty - camY, fz = 0.1 - camZ;
+  let fx = tx - camX, fy = ty - camY, fz = 0.12 - camZ;
   const fl = Math.hypot(fx, fy, fz); fx /= fl; fy /= fl; fz /= fl;
   let rx = fy, ry = -fx; const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
   const ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx;
@@ -457,7 +590,7 @@ function render3D(ctx, w, h) {
     ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
   }
 
-  ctx.strokeStyle = 'rgba(42,68,94,0.42)'; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.strokeStyle = 'rgba(42,68,94,0.40)'; ctx.lineWidth = 1; ctx.beginPath();
   for (let g = -6; g <= 6; g++) {
     const a1 = proj(g,-6,0), b1 = proj(g,6,0); if (a1 && b1) { ctx.moveTo(a1[0],a1[1]); ctx.lineTo(b1[0],b1[1]); }
     const a2 = proj(-6,g,0), b2 = proj(6,g,0); if (a2 && b2) { ctx.moveTo(a2[0],a2[1]); ctx.lineTo(b2[0],b2[1]); }
@@ -466,57 +599,83 @@ function render3D(ctx, w, h) {
 
   if (mapData) {
     const cells = mapData.cells;
-    for (let gy = 0; gy < mapData.h; gy++) {
-      for (let gx = 0; gx < mapData.w; gx++) {
+    for (let gy = 0; gy < mapData.h; gy += 2) {
+      for (let gx = 0; gx < mapData.w; gx += 2) {
         if (cells[gy * mapData.w + gx] !== '#') continue;
         const wx = mapData.ox + gx * mapData.res, wy = mapData.oy + gy * mapData.res;
-        const p0 = proj(wx, wy, 0.02), p1 = proj(wx, wy, 0.40);
+        const p0 = proj(wx, wy, 0.02), p1 = proj(wx, wy, 0.34);
         if (p0 && p1) {
-          ctx.strokeStyle = 'rgba(0,210,255,0.34)'; ctx.lineWidth = 1.6;
+          ctx.strokeStyle = 'rgba(0,210,255,0.28)'; ctx.lineWidth = 1.5;
           ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
         }
       }
     }
   }
 
-  line3D(0,0,0.01,0.6,0,0.01,'#ff5252',2); line3D(0,0,0.01,0,0.6,0.01,'#00e676',2); line3D(0,0,0.01,0,0,0.6,'#448aff',2);
-
-  const now = performance.now();
-  for (let i = 0; i < cloudTrail.length; i++) {
-    const p = cloudTrail[i], age = (now - p[3]) / 12000;
-    if (age > 1) continue;
-    const scr = proj(p[0], p[1], 0.14 + (1 - age) * 0.08);
-    if (!scr) continue;
-    ctx.fillStyle = `rgba(0,229,255,${(1 - age) * 0.45})`;
-    ctx.fillRect(scr[0] - 1.2, scr[1] - 1.2, 2.4, 2.4);
-  }
-
-  if (pathTrail.length > 1) {
-    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 2; ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < pathTrail.length; i++) {
-      const p = proj(pathTrail[i][0], pathTrail[i][1], 0.03);
-      if (!p) continue;
-      if (!started) { ctx.moveTo(p[0], p[1]); started = true; } else ctx.lineTo(p[0], p[1]);
-    }
-    ctx.stroke();
-  }
-
+  // Camera FOV Cone in 3D (rotates with gimbal S1)
   const cY = Math.cos(pose.yaw), sY = Math.sin(pose.yaw);
-  const layers = [0.08, 0.22, 0.36];
+  const gYaw = ((visionMeta.gimbal_s1 ?? 90) - 90) * Math.PI / 180;
+  const aimYaw = pose.yaw + gYaw;
+  const fovHalf = 29 * Math.PI / 180;
+  const fR = 4.2;
+  const fxL = pose.x + fR * Math.cos(aimYaw + fovHalf), fyL = pose.y + fR * Math.sin(aimYaw + fovHalf);
+  const fxR = pose.x + fR * Math.cos(aimYaw - fovHalf), fyR = pose.y + fR * Math.sin(aimYaw - fovHalf);
+  line3D(pose.x, pose.y, 0.14, fxL, fyL, 0.14, 'rgba(0,229,255,0.45)', 1.5);
+  line3D(pose.x, pose.y, 0.14, fxR, fyR, 0.14, 'rgba(0,229,255,0.45)', 1.5);
+  const pCam = proj(pose.x, pose.y, 0.14), pFL = proj(fxL, fyL, 0.14), pFR = proj(fxR, fyR, 0.14);
+  if (pCam && pFL && pFR) {
+    ctx.fillStyle = 'rgba(0,229,255,0.06)';
+    ctx.beginPath(); ctx.moveTo(pCam[0], pCam[1]); ctx.lineTo(pFL[0], pFL[1]); ctx.lineTo(pFR[0], pFR[1]); ctx.closePath(); ctx.fill();
+  }
+
+  // Live LiDAR rays & 3D point cloud (dynamic walkers glow coral/amber!)
+  const layers = [0.10, 0.24, 0.38];
   for (let i = 0; i < liveScan.length; i++) {
-    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
+    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2], dyn = liveScan[i][3];
     const wx = pose.x + lx * cY - ly * sY, wy = pose.y + lx * sY + ly * cY;
-    if (i % 5 === 0) line3D(pose.x, pose.y, 0.16, wx, wy, 0.16, 'rgba(0,229,255,0.08)', 1);
-    for (let k = 0; k < layers.length; k++) {
-      const sp = proj(wx, wy, layers[k]);
-      if (!sp) continue;
-      const sz = Math.max(2, Math.min(4.8, 22 / sp[2]));
-      ctx.fillStyle = rangeColor(r, k === 1 ? 0.95 : 0.65);
-      ctx.fillRect(sp[0] - sz * 0.5, sp[1] - sz * 0.5, sz, sz);
+    if (dyn) {
+      line3D(pose.x, pose.y, 0.16, wx, wy, 0.16, 'rgba(255,61,87,0.34)', 1.2);
+      line3D(wx, wy, 0.04, wx, wy, 0.65, 'rgba(255,179,0,0.65)', 2.0);
+      const sp = proj(wx, wy, 0.68);
+      if (sp) {
+        ctx.fillStyle = '#ff3d57';
+        ctx.fillRect(sp[0] - 3, sp[1] - 3, 6, 6);
+      }
+    } else {
+      if (i % 6 === 0) line3D(pose.x, pose.y, 0.16, wx, wy, 0.16, 'rgba(0,229,255,0.08)', 1);
+      for (let k = 0; k < layers.length; k++) {
+        const sp = proj(wx, wy, layers[k]);
+        if (!sp) continue;
+        const sz = Math.max(2, Math.min(4.5, 20 / sp[2]));
+        ctx.fillStyle = rangeColor(r, k === 1 ? 0.92 : 0.60);
+        ctx.fillRect(sp[0] - sz * 0.5, sp[1] - sz * 0.5, sz, sz);
+      }
     }
   }
 
+  // Project BPU+Depth 3D Targets as glowing vertical pillars with LiDAR Fusion badge!
+  const targets = visionMeta.targets || [];
+  for (const t of targets) {
+    if (t.bx === null || t.by === null) continue;
+    const wx = pose.x + t.bx * cY - t.by * sY, wy = pose.y + t.bx * sY + t.by * cY;
+    const col = t.fused ? '#00e676' : '#00e5ff';
+    line3D(wx, wy, 0.02, wx, wy, 1.35, col, 2.6);
+    line3D(pose.x, pose.y, 0.16, wx, wy, 0.16, 'rgba(0,230,118,0.45)', 1.4);
+    const pTop = proj(wx, wy, 1.42);
+    if (pTop) {
+      const lbl = `${t.cls.toUpperCase()} ${t.dist.toFixed(2)}m${t.fused ? ' · FUSED' : ''}`;
+      ctx.font = 'bold 11px Consolas, monospace';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = 'rgba(8,12,17,0.86)';
+      ctx.strokeStyle = col; ctx.lineWidth = 1.2;
+      ctx.fillRect(pTop[0] - tw * 0.5 - 5, pTop[1] - 18, tw + 10, 18);
+      ctx.strokeRect(pTop[0] - tw * 0.5 - 5, pTop[1] - 18, tw + 10, 18);
+      ctx.fillStyle = col;
+      ctx.fillText(lbl, pTop[0] - tw * 0.5, pTop[1] - 5);
+    }
+  }
+
+  // 3D M1 Chassis Wireframe
   const hw = 0.14, hl = 0.17, hz0 = 0.04, hz1 = 0.17;
   const corners = [[-hl,-hw],[hl,-hw],[hl,hw],[-hl,hw]].map(([x,y]) => [pose.x + x*cY - y*sY, pose.y + x*sY + y*cY]);
   for (let i = 0; i < 4; i++) {
@@ -536,7 +695,7 @@ function drawPlot(id, seriesList, yMin, yMax) {
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, w, h);
   const zeroY = h - ((0 - yMin) / (yMax - yMin)) * (h - 22) - 4;
-  ctx.strokeStyle = 'rgba(110,133,156,0.25)'; ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(110,133,156,0.22)'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, zeroY); ctx.lineTo(w, zeroY); ctx.stroke();
   for (const s of seriesList) {
     ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 1.8; ctx.setLineDash(s.dash || []);
@@ -551,21 +710,41 @@ function drawPlot(id, seriesList, yMin, yMax) {
   }
 }
 
-function loop() {
+let lastLoopTs = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - lastLoopTs) * 0.001);
+  lastLoopTs = now;
+  if (autoOrbit && viewMode === '3D' && !dragging && (now - lastInteractTs) > 4000) {
+    cam3D.yaw = -0.35 + 0.42 * Math.sin(now * 0.00028);
+  }
+
   const { w, h } = resizeCanvas(slamCanvas);
   const ctx = slamCanvas.getContext('2d');
-  ctx.fillStyle = '#090d12'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#080c11'; ctx.fillRect(0, 0, w, h);
   if (viewMode === '3D') render3D(ctx, w, h); else render2D(ctx, w, h);
-  drawPlot('plotVel', [
-    { data: histCmdV, color: '#00e5ff', dash: [4,3], width: 1.5 },
-    { data: histActV, color: '#00e676', width: 2.0 },
-  ], -0.8, 0.8);
-  drawPlot('plotImu', [
-    { data: histCmdW, color: '#b388ff', dash: [4,3], width: 1.4 },
-    { data: histImuW, color: '#ffb300', width: 2.0 },
-  ], -2.5, 2.5);
+
+  if (teleMode === 'CORRIDOR') {
+    drawPlot('plot1', [
+      { data: histLidarDist, color: '#00e5ff', width: 2.0 },
+      { data: histCamDist, color: '#00e676', dash: [4, 3], width: 1.7 },
+    ], 0, 5.2);
+    drawPlot('plot2', [
+      { data: histBpuMs, color: '#b388ff', width: 1.9 },
+      { data: histDynRays, color: '#ffb300', dash: [4, 3], width: 1.7 },
+    ], 0, 48);
+  } else {
+    drawPlot('plot1', [
+      { data: histCmdV, color: '#00e5ff', dash: [4, 3], width: 1.5 },
+      { data: histActV, color: '#00e676', width: 2.0 },
+    ], -0.8, 0.8);
+    drawPlot('plot2', [
+      { data: histCmdW, color: '#b388ff', dash: [4, 3], width: 1.4 },
+      { data: histImuW, color: '#ffb300', width: 2.0 },
+    ], -2.5, 2.5);
+  }
   requestAnimationFrame(loop);
 }
+updatePlotTitles();
 requestAnimationFrame(loop);
 </script>
 </body>

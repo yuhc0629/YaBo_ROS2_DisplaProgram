@@ -17,12 +17,13 @@ Improvements over factory yahboom_joy_M1.py:
 """
 
 import json
+import math
 import time
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Joy
-from std_msgs.msg import Bool, Int32, String
+from std_msgs.msg import Bool, Float32, Int32, String
 from yahboomcar_msgs.msg import ServoControl
 
 
@@ -93,6 +94,10 @@ class M1JoyTeleopNode(Node):
         self.gear_idx = 0
         self.toggle_armed = False
         self.armed = False
+        self.patrol = False
+        self.patrol_phase = 0.0
+        self.near_zone = False
+        self.last_rgb_ts = 0.0
         self.target_vx = 0.0
         self.target_vy = 0.0
         self.target_wz = 0.0
@@ -113,6 +118,8 @@ class M1JoyTeleopNode(Node):
         self.pub_status = self.create_publisher(String, '/workbench/teleop_status', 10)
 
         self.sub_joy = self.create_subscription(Joy, '/joy', self.joy_cb, 10)
+        self.sub_cmd = self.create_subscription(String, '/workbench/command', self.wb_cmd_cb, 10)
+        self.sub_alert = self.create_subscription(Float32, '/workbench/corridor_alert', self.alert_cb, 5)
 
         # Center gimbal & set initial RGB effect
         self._publish_servo()
@@ -157,6 +164,33 @@ class M1JoyTeleopNode(Node):
             msg.s2 = max(10, msg.s2)
         self.pub_servo.publish(msg)
 
+    def wb_cmd_cb(self, msg: String):
+        c = msg.data.strip()
+        if c == 'TOGGLE_PATROL':
+            self.patrol = not self.patrol
+            self.get_logger().info(f'Corridor gimbal patrol -> {self.patrol}')
+        elif c == 'CENTER_GIMBAL':
+            self.patrol = False
+            self.s1 = self.init_s1
+            self.s2 = self.init_s2
+            self._publish_servo()
+
+    def alert_cb(self, msg: Float32):
+        if self.armed:
+            return
+        d = float(msg.data)
+        now = time.monotonic()
+        if (now - self.last_rgb_ts) < 2.0:
+            return
+        if not self.near_zone and d < 1.45:
+            self.near_zone = True
+            self.last_rgb_ts = now
+            self.pub_rgb.publish(Int32(data=3))
+        elif self.near_zone and d > 1.75:
+            self.near_zone = False
+            self.last_rgb_ts = now
+            self.pub_rgb.publish(Int32(data=1))
+
     def joy_cb(self, msg: Joy):
         self.last_joy_ts = time.monotonic()
         axes = list(msg.axes)
@@ -166,7 +200,7 @@ class M1JoyTeleopNode(Node):
         if self._rising(btns, self.btn_toggle_lock):
             self.toggle_armed = not self.toggle_armed
             self._beep_pulse(0.06)
-            self.pub_rgb.publish(Int32(data=2 if self.toggle_armed else 0))
+            self.pub_rgb.publish(Int32(data=2 if self.toggle_armed else 1))
             self.get_logger().info(f'Drive armed -> {self.toggle_armed}')
 
         # Cycle 3 speed gears (L1 or L3)
@@ -191,13 +225,23 @@ class M1JoyTeleopNode(Node):
         if self._rising(btns, self.btn_beep):
             self._beep_pulse(0.10)
 
-        # Gimbal reset on btn_deadman tap (when not in deadman hold mode)
+        # Gimbal reset on btn_deadman tap (works even when chassis is locked for tabletop demos)
         if (not self.require_deadman) and self._rising(btns, self.btn_deadman):
+            self.patrol = False
             self.s1 = self.init_s1
             self.s2 = self.init_s2
             self._publish_servo()
 
-        # Armed logic
+        # D-Pad gimbal control always available so tabletop chassis stays safely locked
+        dp_s1 = self._ax(axes, self.ax_s1)
+        dp_s2 = self._ax(axes, self.ax_s2)
+        if abs(dp_s1) > 0.5 or abs(dp_s2) > 0.5:
+            self.patrol = False
+            self.s1 = int(max(0, min(180, self.s1 + dp_s1 * 3)))
+            self.s2 = int(max(0, min(100, self.s2 + dp_s2 * 3)))
+            self._publish_servo()
+
+        # Armed logic (wheels only!)
         if self.require_deadman:
             self.armed = (self._btn(btns, self.btn_deadman) == 1)
         else:
@@ -209,14 +253,6 @@ class M1JoyTeleopNode(Node):
             self.target_vx = self._curve(self._ax(axes, self.ax_vx)) * vmax
             self.target_vy = self._curve(self._ax(axes, self.ax_vy)) * vmax
             self.target_wz = self._curve(self._ax(axes, self.ax_wz)) * wmax
-
-            # D-Pad gimbal control
-            dp_s1 = self._ax(axes, self.ax_s1)
-            dp_s2 = self._ax(axes, self.ax_s2)
-            if abs(dp_s1) > 0.5 or abs(dp_s2) > 0.5:
-                self.s1 = int(max(0, min(180, self.s1 + dp_s1 * 3)))
-                self.s2 = int(max(0, min(100, self.s2 + dp_s2 * 3)))
-                self._publish_servo()
         else:
             self.target_vx = 0.0
             self.target_vy = 0.0
@@ -246,6 +282,14 @@ class M1JoyTeleopNode(Node):
         self.cur_vy = self._ramp(self.cur_vy, self.target_vy, self.max_lin_acc * mult * dt)
         self.cur_wz = self._ramp(self.cur_wz, self.target_wz, self.max_ang_acc * mult * dt)
 
+        if self.patrol and (not self.armed):
+            self.patrol_phase += dt * 0.55
+            target_s1 = int(round(self.init_s1 + 26.0 * math.sin(self.patrol_phase)))
+            if target_s1 != self.s1:
+                self.s1 = target_s1
+                self.s2 = self.init_s2
+                self._publish_servo()
+
         twist = Twist()
         twist.linear.x = float(self.cur_vx)
         twist.linear.y = float(self.cur_vy)
@@ -261,6 +305,9 @@ class M1JoyTeleopNode(Node):
             'cmd_vx': round(self.cur_vx, 3),
             'cmd_vy': round(self.cur_vy, 3),
             'cmd_wz': round(self.cur_wz, 3),
+            'gimbal_s1': self.s1,
+            'gimbal_s2': self.s2,
+            'patrol': self.patrol,
         }
         self.pub_status.publish(String(data=json.dumps(status)))
 

@@ -11,14 +11,14 @@ DEADMAN="${REQUIRE_DEADMAN:-false}"
 LIDAR="${LIDAR_TYPE:-c1}"
 
 echo "[Plan A] Stopping conflicting factory/previous processes (current session only)..."
-pkill -f "Mcnamu_driver_M1" 2>/dev/null || true
-pkill -f "yahboom_joy_M1" 2>/dev/null || true
-pkill -f "yahboomcar_joy_launch.py" 2>/dev/null || true
-pkill -f "joy_node" 2>/dev/null || true
-pkill -f "sllidar_node" 2>/dev/null || true
-pkill -f "ydlidar_ros2_driver_node" 2>/dev/null || true
-pkill -f "ascamera_node" 2>/dev/null || true
-pkill -f "m1_workbench_bridge" 2>/dev/null || true
+pkill -TERM -f "ros2 launch m1_web_workbench" 2>/dev/null || true
+pkill -TERM -f "ros2 launch m1_rviz_rgbd_slam" 2>/dev/null || true
+for pat in Mcnamu_driver_M1 yahboom_joy_M1 yahboomcar_joy_launch.py joy_node sllidar_node ydlidar_ros2_driver_node ascamera_node m1_workbench_bridge hp60c_vision_node cartographer_node cartographer_occupancy_grid_node robot_state_publisher joint_state_publisher static_transform_publisher m1_joy_teleop rviz2 firefox; do
+  pkill -TERM -f "$pat" 2>/dev/null || true
+done
+sleep 2
+pkill -KILL -f "Mcnamu_driver_M1" 2>/dev/null || true
+pkill -KILL -f "ascamera_node" 2>/dev/null || true
 sleep 1
 
 # Source ROS2 + Factory Drivers + This Independent Workspace
