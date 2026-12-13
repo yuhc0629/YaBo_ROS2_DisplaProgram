@@ -50,6 +50,8 @@ class M1JoyTeleopNode(Node):
         self.declare_parameter('btn_view_3d', 1)
         self.declare_parameter('btn_clear_trail', 3)
         self.declare_parameter('btn_cycle_vision', 4)
+        self.declare_parameter('btn_toggle_slam', 10)
+        self.declare_parameter('btn_toggle_patrol', 14)
 
         self.declare_parameter('linear_gears', [0.22, 0.38, 0.58])
         self.declare_parameter('angular_gears', [0.85, 1.40, 2.20])
@@ -79,6 +81,8 @@ class M1JoyTeleopNode(Node):
         self.btn_view_3d = int(self.get_parameter('btn_view_3d').value)
         self.btn_clear_trail = int(self.get_parameter('btn_clear_trail').value)
         self.btn_cycle_vision = int(self.get_parameter('btn_cycle_vision').value)
+        self.btn_toggle_slam = int(self.get_parameter('btn_toggle_slam').value)
+        self.btn_toggle_patrol = int(self.get_parameter('btn_toggle_patrol').value)
 
         self.linear_gears = [float(v) for v in self.get_parameter('linear_gears').value]
         self.angular_gears = [float(v) for v in self.get_parameter('angular_gears').value]
@@ -222,6 +226,12 @@ class M1JoyTeleopNode(Node):
             self._beep_pulse(0.05)
         if self._rising(btns, self.btn_cycle_vision):
             self.pub_wb_cmd.publish(String(data='CYCLE_VISION'))
+        if self._rising(btns, self.btn_toggle_slam):
+            self.pub_wb_cmd.publish(String(data='TOGGLE_SLAM'))
+            self._beep_pulse(0.05)
+        if self._rising(btns, self.btn_toggle_patrol):
+            self.pub_wb_cmd.publish(String(data='TOGGLE_PATROL'))
+            self._beep_pulse(0.04)
         if self._rising(btns, self.btn_beep):
             self._beep_pulse(0.10)
 

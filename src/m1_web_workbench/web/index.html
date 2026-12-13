@@ -110,6 +110,7 @@
       <button id="btn2D" class="btn" onclick="setView('2D')">[A] 2D</button>
       <button id="btn3D" class="btn active" onclick="setView('3D')">[B] 3D</button>
       <button id="btnOrbit" class="btn active" onclick="toggleOrbit()">ORBIT</button>
+      <button id="btnSlam" class="btn" onclick="toggleSlam()">[SEL] SLAM: OFF</button>
       <button class="btn" onclick="clearTrail()">[X] RE-BG</button>
       <button class="btn" onclick="cycleVision()">[Y] VISION</button>
       <button id="btnPatrol" class="btn" onclick="togglePatrol()">PATROL</button>
@@ -193,8 +194,8 @@
   </div>
 
   <div class="footer">
-    <div><strong>CONSOLE:</strong> [D-Pad] Gimbal · [R1] Center · [A/B] 2D/3D · [X] Re-Learn Bg · [Y] Vision Mode · [Btn9] Drive Lock</div>
-    <div>RDK-X5 BPU 5TOPS × RPLIDAR C1 × HP60C RGB-D</div>
+    <div><strong>CONSOLE:</strong> [D-Pad] Gimbal · [R1] Center · [SEL] SLAM On/Off · [R3] Patrol · [Y] Vision · [X] Re-Bg · [Btn9] Drive Lock</div>
+    <div>RDK-X5 BPU 5TOPS × RPLIDAR C1 × HP60C RGB-D (MJPEG Direct)</div>
   </div>
 </div>
 
@@ -214,11 +215,14 @@ let cmd = { vx: 0, vy: 0, wz: 0 };
 let imu = { wz: 0, az: 9.81 };
 let liveScan = [];
 let lidarInfo = { front: 9.9, left: 9.9, right: 9.9, min_dist: 9.9, dyn_rays: 0, dyn_nearest: null, clusters: [] };
-let visionMeta = { mode: 'BPU_RGBD_3D', bpu_ms: 0, fps: 0, nearest_m: null, gimbal_s1: 90, gimbal_s2: 30, targets: [] };
+let visionMeta = { mode: 'BPU_TURBO', bpu_ms: 0, fps: 0, nearest_m: null, gimbal_s1: 90, gimbal_s2: 30, targets: [] };
 let cloudTrail = [];
 let pathTrail = [];
 let mapData = null;
 let mapOffscreen = null;
+let wallPts3D = [];
+let mjpegPort = 8089;
+let mjpegStarted = false;
 
 const MAX_PLOT = 140;
 const histLidarDist = new Array(MAX_PLOT).fill(4.0);
@@ -257,9 +261,30 @@ function toggleOrbit() {
   autoOrbit = !autoOrbit;
   document.getElementById('btnOrbit').classList.toggle('active', autoOrbit);
 }
+function startMjpegStream(port) {
+  mjpegPort = port || 8089;
+  mjpegStarted = true;
+  const imgEl = document.getElementById('visionImg');
+  const waitEl = document.getElementById('visionWait');
+  const host = location.hostname || '127.0.0.1';
+  const connectStream = () => {
+    imgEl.src = `http://${host}:${mjpegPort}/stream.mjpg?t=${Date.now()}`;
+  };
+  imgEl.onload = () => {
+    imgEl.style.display = 'block';
+    waitEl.style.display = 'none';
+  };
+  imgEl.onerror = () => {
+    setTimeout(connectStream, 1200);
+  };
+  connectStream();
+}
+startMjpegStream(8089);
+
 function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', name: 'RELEARN_BG' }); }
 function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
 function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
+function toggleSlam() { sendWS({ type: 'cmd', name: 'TOGGLE_SLAM' }); }
 function toggleTeleMode() {
   teleMode = (teleMode === 'CORRIDOR') ? 'PID' : 'CORRIDOR';
   updatePlotTitles();
@@ -327,17 +352,20 @@ function handlePacket(pkt) {
     if (cloudTrail.length > 2600) cloudTrail.splice(0, cloudTrail.length - 2600);
   }
 
+  if (pkt.mjpeg_port && pkt.mjpeg_port !== mjpegPort) startMjpegStream(pkt.mjpeg_port);
+  if (pkt.slam_active !== undefined) {
+    const bs = document.getElementById('btnSlam');
+    bs.classList.toggle('active', Boolean(pkt.slam_active));
+    bs.textContent = pkt.slam_active ? '[SEL] SLAM: ON' : '[SEL] SLAM: OFF';
+  }
+  if (pkt.clear_map) {
+    mapData = null; wallPts3D = []; mapOffscreen = null; pathTrail = [];
+    document.getElementById('mapMeta').textContent = 'Map: SLAM OFF (Turbo)';
+  }
   if (pkt.map) {
     mapData = pkt.map;
     buildMapTexture(mapData);
     document.getElementById('mapMeta').textContent = `Map: ${mapData.w}x${mapData.h} @ ${mapData.res}m/px`;
-  }
-
-  if (pkt.img) {
-    const imgEl = document.getElementById('visionImg');
-    imgEl.src = 'data:image/jpeg;base64,' + pkt.img;
-    imgEl.style.display = 'block';
-    document.getElementById('visionWait').style.display = 'none';
   }
 
   if (pkt.teleop) {
@@ -367,18 +395,20 @@ function handlePacket(pkt) {
   }
 
   const visModeMap = {
-    'BPU_RGBD_3D': 'YOLOv8-Seg × Metric Depth',
+    'BPU_TURBO': 'YOLOv8-Det 25FPS × Metric Depth',
+    'BPU_SEG_3D': 'YOLOv8-Seg Contours × Metric Depth',
     'SPLIT_FUSION': 'Split RGB-BPU × TURBO Depth',
     'DEPTH_HEATMAP': 'HP60C Metric Depth Heatmap',
     'ORB_FEATURES': 'VSLAM ORB Feature Extraction',
   };
   document.getElementById('visModeLbl').textContent = visModeMap[visionMeta.mode] || visionMeta.mode;
 
+  const camFps = Number(visionMeta.fps || (pkt.hz && pkt.hz.vision) || 0);
+  document.getElementById('visHz').textContent = `CAM ${camFps.toFixed(1)}FPS`;
   if (pkt.hz) {
     document.getElementById('pillHz').textContent = `SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz`;
-    document.getElementById('visHz').textContent = `CAM ${(pkt.hz.vision || 0).toFixed(1)}Hz`;
     document.getElementById('hzDetail').textContent =
-      `CAM ${(pkt.hz.vision || 0).toFixed(1)}Hz | SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz | MAP ${(pkt.hz.map || 0).toFixed(1)}Hz`;
+      `BPU ${camFps.toFixed(1)}FPS | SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz | ${document.getElementById('btnSlam').classList.contains('active') ? 'SLAM ON' : 'SLAM OFF'}`;
   }
 
   const targets = visionMeta.targets || [];
@@ -436,15 +466,22 @@ function buildMapTexture(m) {
   const ctx = mapOffscreen.getContext('2d');
   const img = ctx.createImageData(m.w, m.h);
   const d = img.data, cells = m.cells;
+  const walls = [];
   for (let gy = 0; gy < m.h; gy++) {
     for (let gx = 0; gx < m.w; gx++) {
       const ch = cells[gy * m.w + gx];
       const idx = ((m.h - 1 - gy) * m.w + gx) * 4;
-      if (ch === '#') { d[idx]=210; d[idx+1]=244; d[idx+2]=255; d[idx+3]=210; }
+      if (ch === '#') {
+        d[idx]=210; d[idx+1]=244; d[idx+2]=255; d[idx+3]=210;
+        if ((gy & 1) === 0 && (gx & 1) === 0) {
+          walls.push([m.ox + gx * m.res, m.oy + gy * m.res]);
+        }
+      }
       else if (ch === '.') { d[idx]=24; d[idx+1]=40; d[idx+2]=58; d[idx+3]=155; }
       else { d[idx+3]=0; }
     }
   }
+  wallPts3D = walls;
   ctx.putImageData(img, 0, 0);
 }
 
@@ -597,19 +634,15 @@ function render3D(ctx, w, h) {
   }
   ctx.stroke();
 
-  if (mapData) {
-    const cells = mapData.cells;
-    for (let gy = 0; gy < mapData.h; gy += 2) {
-      for (let gx = 0; gx < mapData.w; gx += 2) {
-        if (cells[gy * mapData.w + gx] !== '#') continue;
-        const wx = mapData.ox + gx * mapData.res, wy = mapData.oy + gy * mapData.res;
-        const p0 = proj(wx, wy, 0.02), p1 = proj(wx, wy, 0.34);
-        if (p0 && p1) {
-          ctx.strokeStyle = 'rgba(0,210,255,0.28)'; ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
-        }
-      }
+  if (wallPts3D.length > 0) {
+    ctx.strokeStyle = 'rgba(0,210,255,0.28)'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < wallPts3D.length; i++) {
+      const wx = wallPts3D[i][0], wy = wallPts3D[i][1];
+      const p0 = proj(wx, wy, 0.02), p1 = proj(wx, wy, 0.34);
+      if (p0 && p1) { ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); }
     }
+    ctx.stroke();
   }
 
   // Camera FOV Cone in 3D (rotates with gimbal S1)
@@ -629,7 +662,7 @@ function render3D(ctx, w, h) {
   }
 
   // Live LiDAR rays & 3D point cloud (dynamic walkers glow coral/amber!)
-  const layers = [0.10, 0.24, 0.38];
+  const layers = [0.12, 0.28];
   for (let i = 0; i < liveScan.length; i++) {
     const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2], dyn = liveScan[i][3];
     const wx = pose.x + lx * cY - ly * sY, wy = pose.y + lx * sY + ly * cY;
@@ -712,7 +745,10 @@ function drawPlot(id, seriesList, yMin, yMax) {
 
 let lastLoopTs = performance.now();
 function loop(now) {
-  const dt = Math.min(0.1, (now - lastLoopTs) * 0.001);
+  if ((now - lastLoopTs) < 44) {
+    requestAnimationFrame(loop);
+    return;
+  }
   lastLoopTs = now;
   if (autoOrbit && viewMode === '3D' && !dragging && (now - lastInteractTs) > 4000) {
     cam3D.yaw = -0.35 + 0.42 * Math.sin(now * 0.00028);

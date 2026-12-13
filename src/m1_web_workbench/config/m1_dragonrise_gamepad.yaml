@@ -22,8 +22,10 @@ m1_joy_teleop:
     btn_beep: 11            # START -> Buzzer pulse
     btn_view_2d: 0          # A -> 2D SLAM Grid view
     btn_view_3d: 1          # B -> 3D PointCloud view
-    btn_clear_trail: 3      # X -> Clear accumulated point cloud & trajectory
-    btn_cycle_vision: 4     # Y -> Cycle HP60C Depth Heatmap / ORB / Split view
+    btn_clear_trail: 3      # X -> Clear accumulated point cloud & re-learn LiDAR bg
+    btn_cycle_vision: 4     # Y -> Cycle BPU Turbo / Seg / Depth Heatmap / ORB view
+    btn_toggle_slam: 10     # SELECT -> Toggle Cartographer SLAM On/Off at runtime
+    btn_toggle_patrol: 14   # R3 -> Toggle smooth corridor gimbal patrol sweep
 
     # 3 SLAM-safe speed gears (Gear 1 = precision SLAM mapping)
     linear_gears: [0.22, 0.38, 0.58]     # m/s

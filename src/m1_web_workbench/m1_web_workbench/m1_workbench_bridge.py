@@ -2,31 +2,33 @@
 """
 Rosmaster M1 Real-Hardware Telemetry, Corridor LiDAR Analytics & BPU Fusion Bridge.
 
-Subscribes directly to Rosmaster M1 + RPLIDAR C1 + Cartographer + HP60C + BPU topics:
-  /scan, /map, /vel_raw, /cmd_vel, /imu/data_raw, /voltage, /Servo,
-  /workbench/vision/compressed, /workbench/detections, /workbench/teleop_status,
-  /workbench/command
-Publishes:
-  /workbench/corridor_alert (std_msgs/Float32) for RGB proximity feedback
-  /workbench/command        (std_msgs/String)  for UI/gamepad synchronization
+Performance & Runtime Mode Design:
+  - Video streaming runs out-of-band on HTTP MJPEG (:8089/stream.mjpg) to avoid
+    Base64 bloat, JSON serialization, and ROS2 DDS CompressedImage overhead.
+  - Cartographer 2D SLAM is managed dynamically at runtime (`TOGGLE_SLAM` via
+    gamepad SELECT / UI button): default OFF in tabletop turbo mode (frees ~190% CPU),
+    instant ON whenever mobile mapping is desired!
 """
 
-import base64
 import json
 import math
+import os
+import signal
+import subprocess
 import time
 from collections import deque
 from pathlib import Path
 
 import numpy as np
 import rclpy
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from rclpy.time import Time
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid
-from sensor_msgs.msg import CompressedImage, Imu, LaserScan
+from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformListener
 from yahboomcar_msgs.msg import ServoControl
@@ -74,13 +76,19 @@ class M1WorkbenchBridgeNode(Node):
         super().__init__('m1_workbench_bridge')
 
         self.declare_parameter('http_port', 8088)
+        self.declare_parameter('mjpeg_port', 8089)
         self.declare_parameter('web_dir', '')
+        self.declare_parameter('carto_cfg_dir', '')
+        self.declare_parameter('slam_autostart', False)
+
         port = int(self.get_parameter('http_port').value)
+        self.mjpeg_port = int(self.get_parameter('mjpeg_port').value)
         web_dir = str(self.get_parameter('web_dir').value)
+        self.carto_cfg_dir = str(self.get_parameter('carto_cfg_dir').value)
+        slam_autostart = bool(self.get_parameter('slam_autostart').value)
 
         if not web_dir:
             try:
-                from ament_index_python.packages import get_package_share_directory
                 cand = Path(get_package_share_directory('m1_web_workbench')) / 'web'
                 if cand.is_dir():
                     web_dir = str(cand)
@@ -89,9 +97,15 @@ class M1WorkbenchBridgeNode(Node):
         if not web_dir:
             web_dir = str(Path(__file__).resolve().parent.parent / 'web')
 
+        if not self.carto_cfg_dir:
+            try:
+                self.carto_cfg_dir = str(Path(get_package_share_directory('m1_web_workbench')) / 'config')
+            except Exception:
+                self.carto_cfg_dir = str(Path(__file__).resolve().parent.parent / 'config')
+
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.laser_tf_cache = None  # (frame_id, tx, ty, r00, r01, r10, r11)
+        self.laser_tf_cache = None
 
         self.rates = {k: RateCounter() for k in ('scan', 'vel', 'imu', 'map', 'cmd', 'vision')}
         self.pose = {'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'vx': 0.0, 'vy': 0.0, 'wz': 0.0}
@@ -115,16 +129,18 @@ class M1WorkbenchBridgeNode(Node):
         self.bg_frames = 0
 
         self.latest_vision_meta = {
-            'mode': 'BPU_RGBD_3D', 'bpu_ms': 0.0, 'fps': 0.0, 'nearest_m': None, 'targets': [],
+            'mode': 'BPU_TURBO', 'bpu_ms': 0.0, 'fps': 0.0, 'nearest_m': None, 'targets': [],
         }
         self.latest_map = None
         self.map_ver = 0
         self.sent_map_ver = -1
-        self.latest_img_b64 = None
-        self.img_dirty = False
+
+        self.slam_active = False
+        self._carto_procs = []
+
         self.ui_cmds = deque()
         self.logs = deque(maxlen=10)
-        self._log('INFO', f'Rosmaster M1 BPU+LiDAR Fusion Workbench active at http://127.0.0.1:{port}')
+        self._log('INFO', f'Workbench http://127.0.0.1:{port} | MJPEG :{self.mjpeg_port}/stream.mjpg')
 
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -139,7 +155,6 @@ class M1WorkbenchBridgeNode(Node):
         self.create_subscription(Imu, '/imu/data_raw', self.imu_cb, 20)
         self.create_subscription(Float32, '/voltage', self.voltage_cb, 5)
         self.create_subscription(ServoControl, '/Servo', self.servo_cb, 10)
-        self.create_subscription(CompressedImage, '/workbench/vision/compressed', self.img_cb, 3)
         self.create_subscription(String, '/workbench/detections', self.det_cb, 5)
         self.create_subscription(String, '/workbench/teleop_status', self.teleop_cb, 10)
         self.create_subscription(String, '/workbench/command', self.wb_cmd_cb, 10)
@@ -148,14 +163,99 @@ class M1WorkbenchBridgeNode(Node):
         self.pub_cmd = self.create_publisher(Twist, '/cmd_vel', 10)
         self.pub_alert = self.create_publisher(Float32, '/workbench/corridor_alert', 5)
 
+        if slam_autostart:
+            self._start_slam()
+        else:
+            self._log('MODE', 'Tabletop Turbo: Cartographer OFF (press SELECT or SLAM btn to enable)')
+
         self.ws = WorkbenchWebServer(web_dir=web_dir, port=port, on_message=self.on_ws_msg)
         self.ws.start()
 
-        self.create_timer(1.0 / 12.0, self.broadcast)
-        self.get_logger().info(f'M1 Workbench serving on http://0.0.0.0:{port}')
+        self.create_timer(1.0 / 10.0, self.broadcast)
+        self.get_logger().info(f'M1 Workbench serving on http://0.0.0.0:{port} (slam_active={self.slam_active})')
 
     def _log(self, lvl, txt):
         self.logs.append(f'[{time.strftime("%H:%M:%S")}] [{lvl}] {txt}')
+
+    def _start_slam(self):
+        if self.slam_active:
+            return
+        try:
+            prefix = Path(get_package_prefix('cartographer_ros')) / 'lib' / 'cartographer_ros'
+            carto_bin = prefix / 'cartographer_node'
+            occ_bin = prefix / 'cartographer_occupancy_grid_node'
+            if not carto_bin.is_file() or not occ_bin.is_file():
+                self._log('ERR', f'Cartographer binaries missing in {prefix}')
+                return
+            p1 = subprocess.Popen(
+                [
+                    str(carto_bin),
+                    '-configuration_directory', self.carto_cfg_dir,
+                    '-configuration_basename', 'm1_cartographer_2d.lua',
+                    '--ros-args', '-r', '__node:=cartographer_node',
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            p2 = subprocess.Popen(
+                [
+                    str(occ_bin),
+                    '--ros-args', '-p', 'resolution:=0.05', '-p', 'publish_period_sec:=0.5',
+                    '-r', '__node:=cartographer_occupancy_grid_node',
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._carto_procs = [p1, p2]
+            self.slam_active = True
+            self._log('SLAM', 'Cartographer 2D SLAM STARTED (mapping active)')
+            self.get_logger().info('Cartographer SLAM started on demand')
+        except Exception as exc:
+            self._log('ERR', f'SLAM start failed: {exc}')
+
+    def _stop_slam(self):
+        for p in self._carto_procs:
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except Exception:
+                    p.terminate()
+        deadline = time.monotonic() + 1.5
+        for p in self._carto_procs:
+            rem = max(0.05, deadline - time.monotonic())
+            try:
+                p.wait(timeout=rem)
+            except Exception:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    p.kill()
+        self._carto_procs = []
+        was_active = self.slam_active
+        self.slam_active = False
+        self.latest_map = None
+        self.pose['x'] = 0.0
+        self.pose['y'] = 0.0
+        self.pose['yaw'] = 0.0
+        if was_active:
+            self._log('SLAM', 'Cartographer STOPPED -> Tabletop Turbo mode (max BPU FPS)')
+            self.get_logger().info('Cartographer SLAM stopped (Tabletop Turbo mode)')
+
+    def _toggle_slam(self):
+        if self.slam_active:
+            self._stop_slam()
+        else:
+            self._start_slam()
+
+    def destroy_node(self):
+        self._stop_slam()
+        try:
+            self.ws.stop()
+        except Exception:
+            pass
+        super().destroy_node()
 
     def on_ws_msg(self, msg: dict):
         t = msg.get('type')
@@ -163,7 +263,6 @@ class M1WorkbenchBridgeNode(Node):
             name = str(msg.get('name', ''))
             if name:
                 self.pub_wb_cmd.publish(String(data=name))
-                self._log('UI', f'Command -> {name}')
         elif t == 'teleop':
             tw = Twist()
             tw.linear.x = float(msg.get('vx', 0.0))
@@ -182,7 +281,6 @@ class M1WorkbenchBridgeNode(Node):
             self.laser_tf_cache = (frame_id, float(t.x), float(t.y), r00, r01, r10, r11)
             return float(t.x), float(t.y), r00, r01, r10, r11
         except Exception:
-            # Verified fallback matching static_transform_publisher (base_link -> laser: 0, pi, pi)
             return 0.006, 0.0, -1.0, 0.0, 0.0, -1.0
 
     def scan_cb(self, msg: LaserScan):
@@ -207,8 +305,7 @@ class M1WorkbenchBridgeNode(Node):
             self.bg_bins.fill(np.nan)
             self.bg_frames = 0
 
-        # Transform all valid points to base_link, compute sectors, dynamic mask & clusters
-        step = max(1, n // 360)
+        step = max(1, n // 240)
         pts_ui = []
         raw_base = []
         front_min = left_min = right_min = min_dist = 9.9
@@ -260,7 +357,6 @@ class M1WorkbenchBridgeNode(Node):
             if r <= 6.5:
                 raw_base.append((ang_deg, xb, yb, r, dyn))
 
-        # Angularly ordered 1D Euclidean clustering for corridor obstacles / walkers
         raw_base.sort(key=lambda item: item[0])
         clusters = []
         cur = []
@@ -277,7 +373,6 @@ class M1WorkbenchBridgeNode(Node):
                     cur = [item]
         if len(cur) >= 3:
             clusters.append(cur)
-        # Merge wrap-around cluster if first & last touch across +-180 deg
         if len(clusters) >= 2:
             f0 = clusters[0][0]
             l0 = clusters[-1][-1]
@@ -294,8 +389,7 @@ class M1WorkbenchBridgeNode(Node):
             dist = math.hypot(cx, cy)
             ang = math.degrees(math.atan2(cy, cx))
             width = math.hypot(grp[-1][1] - grp[0][1], grp[-1][2] - grp[0][2])
-            dyn_ratio = sum(g[4] for g in grp) / len(grp)
-            is_dyn = dyn_ratio >= 0.35
+            is_dyn = (sum(g[4] for g in grp) / len(grp)) >= 0.35
             if is_dyn or (dist <= 4.5 and abs(ang) <= 60.0):
                 cluster_objs.append({
                     'x': round(cx, 3),
@@ -324,11 +418,13 @@ class M1WorkbenchBridgeNode(Node):
         self.pub_alert.publish(Float32(data=float(alert_val)))
 
     def map_cb(self, msg: OccupancyGrid):
+        if not self.slam_active:
+            return
         self.rates['map'].tick()
         w, h = msg.info.width, msg.info.height
         if w == 0 or h == 0:
             return
-        stride = max(1, max(w, h) // 220)
+        stride = max(1, max(w, h) // 200)
         dw = (w + stride - 1) // stride
         dh = (h + stride - 1) // stride
         data = msg.data
@@ -371,12 +467,8 @@ class M1WorkbenchBridgeNode(Node):
         self.gimbal_s1 = int(msg.s1)
         self.gimbal_s2 = int(msg.s2)
 
-    def img_cb(self, msg: CompressedImage):
-        self.rates['vision'].tick()
-        self.latest_img_b64 = base64.b64encode(bytes(msg.data)).decode('ascii')
-        self.img_dirty = True
-
     def det_cb(self, msg: String):
+        self.rates['vision'].tick()
         try:
             self.latest_vision_meta = json.loads(msg.data)
         except Exception:
@@ -398,10 +490,15 @@ class M1WorkbenchBridgeNode(Node):
         if cmd in ('CLEAR_TRAIL', 'RELEARN_BG'):
             self.bg_bins.fill(np.nan)
             self.bg_frames = 0
+        elif cmd == 'TOGGLE_SLAM':
+            self._toggle_slam()
+        elif cmd == 'SLAM_ON':
+            self._start_slam()
+        elif cmd == 'SLAM_OFF':
+            self._stop_slam()
         self._log('CMD', f'Action -> {cmd}')
 
     def _fuse_vision_with_lidar(self):
-        """Project BPU+Depth 3D detections into base_link using gimbal yaw & match LiDAR clusters."""
         gimbal_yaw = math.radians(self.gimbal_s1 - 90.0)
         cg, sg = math.cos(gimbal_yaw), math.sin(gimbal_yaw)
         clusters = self.lidar_summary.get('clusters', [])
@@ -434,7 +531,7 @@ class M1WorkbenchBridgeNode(Node):
             })
 
         return {
-            'mode': self.latest_vision_meta.get('mode', 'BPU_RGBD_3D'),
+            'mode': self.latest_vision_meta.get('mode', 'BPU_TURBO'),
             'bpu_ms': self.latest_vision_meta.get('bpu_ms', 0.0),
             'fps': self.latest_vision_meta.get('fps', 0.0),
             'nearest_m': self.latest_vision_meta.get('nearest_m'),
@@ -444,6 +541,11 @@ class M1WorkbenchBridgeNode(Node):
         }
 
     def _update_tf_pose(self):
+        if not self.slam_active:
+            self.pose['x'] = 0.0
+            self.pose['y'] = 0.0
+            self.pose['yaw'] = 0.0
+            return
         for target, source in (('map', 'base_footprint'), ('odom', 'base_footprint')):
             try:
                 tf = self.tf_buffer.lookup_transform(target, source, Time(), timeout=Duration(seconds=0.02))
@@ -458,7 +560,9 @@ class M1WorkbenchBridgeNode(Node):
     def broadcast(self):
         self._update_tf_pose()
         payload = {
-            'mode': 'M1_LIVE',
+            'mode': 'SLAM_LIVE' if self.slam_active else 'TURBO_FUSION',
+            'slam_active': self.slam_active,
+            'mjpeg_port': self.mjpeg_port,
             'pose': self.pose,
             'cmd': self.cmd,
             'imu': self.imu,
@@ -470,12 +574,12 @@ class M1WorkbenchBridgeNode(Node):
             'vision': self._fuse_vision_with_lidar(),
             'logs': list(self.logs),
         }
-        if self.latest_map is not None and self.map_ver != self.sent_map_ver:
+        if self.slam_active and self.latest_map is not None and self.map_ver != self.sent_map_ver:
             payload['map'] = self.latest_map
             self.sent_map_ver = self.map_ver
-        if self.img_dirty and self.latest_img_b64 is not None:
-            payload['img'] = self.latest_img_b64
-            self.img_dirty = False
+        elif not self.slam_active and self.sent_map_ver != -2:
+            payload['clear_map'] = True
+            self.sent_map_ver = -2
         if self.ui_cmds:
             payload['ui_cmds'] = list(self.ui_cmds)
             self.ui_cmds.clear()
@@ -490,7 +594,6 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.ws.stop()
         node.destroy_node()
         rclpy.shutdown()
 

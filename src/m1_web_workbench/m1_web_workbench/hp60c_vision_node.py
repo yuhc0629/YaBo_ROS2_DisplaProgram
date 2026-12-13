@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """
-RDK X5 BPU YOLOv8-Seg + Angstrong HP60C 3D Depth Fusion Vision Node.
+High-FPS RDK X5 BPU YOLOv8/Seg + HP60C Depth Fusion + Native MJPEG Streamer.
 
-Subscribes to the real HP60C aligned RGB-D topics:
-  - /ascamera_hp60c/camera_publisher/rgb0/image
-  - /ascamera_hp60c/camera_publisher/depth0/image_raw
-  - /ascamera_hp60c/camera_publisher/rgb0/camera_info
-
-Runs RDK X5 hardware BPU inference (/opt/hobot/model/x5/basic/yolov8_seg_640x640_nv12.bin),
-fuses instance segmentation masks with metric depth to compute 3D (X_fwd, Y_left, Z_up)
-coordinates, and publishes:
-  - /workbench/vision/compressed (JPEG stream with 4 switchable modes)
-  - /workbench/detections        (JSON 3D targets + BPU timing for LiDAR fusion)
+Key performance optimizations for RDK X5 (4x Cortex-A55 + 5 TOPS BPU):
+  1. Direct HTTP MJPEG streaming on port 8089 (/stream.mjpg) - skips ROS2 DDS
+     CompressedImage serialization, Base64 inflation, and JSON packing.
+  2. Event-driven background inference worker thread with latest-frame drop queue.
+  3. Zero-copy letterboxed NV12 buffer (converts only the 640x480 live slice).
+  4. Fast contour-based segmentation overlay (avoids full-frame cv2.addWeighted).
+  5. cv2.setNumThreads(1) to prevent OpenMP thread contention across ROS2 nodes.
 """
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import threading
 import time
 import cv2
 import numpy as np
@@ -30,6 +29,7 @@ try:
 except Exception:
     _hobot_dnn = None
 
+cv2.setNumThreads(1)
 
 COCO_NAMES = (
     'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat',
@@ -53,7 +53,8 @@ PALETTE_BGR = (
     (220, 255, 64),   # mint
 )
 
-DEFAULT_MODEL = '/opt/hobot/model/x5/basic/yolov8_seg_640x640_nv12.bin'
+DET_MODEL_PATH = '/opt/hobot/model/x5/basic/yolov8_640x640_nv12.bin'
+SEG_MODEL_PATH = '/opt/hobot/model/x5/basic/yolov8_seg_640x640_nv12.bin'
 
 
 def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
@@ -61,14 +62,99 @@ def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
     return e / np.sum(e, axis=axis, keepdims=True)
 
 
-def _bgr_to_nv12(bgr: np.ndarray) -> np.ndarray:
-    h, w = bgr.shape[:2]
-    area = h * w
-    yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420).reshape((area * 3 // 2,))
-    nv12 = np.empty_like(yuv)
-    nv12[:area] = yuv[:area]
-    nv12[area:] = yuv[area:].reshape((2, area // 4)).transpose((1, 0)).reshape((area // 2,))
-    return nv12
+class MjpegStreamState:
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.latest_jpeg = None
+        self.seq = 0
+
+    def push(self, jpeg_bytes: bytes):
+        with self.cond:
+            self.latest_jpeg = jpeg_bytes
+            self.seq += 1
+            self.cond.notify_all()
+
+
+class _MjpegHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _make_mjpeg_handler(state: MjpegStreamState):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            path = self.path.split('?', 1)[0]
+            if path == '/snapshot.jpg':
+                with state.cond:
+                    data = state.latest_jpeg
+                if not data:
+                    self.send_response(503)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if path not in ('/stream.mjpg', '/'):
+                self.send_response(404)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+
+            boundary = b'mjpegframe'
+            self.send_response(200)
+            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=mjpegframe')
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+
+            last_seq = -1
+            try:
+                while True:
+                    with state.cond:
+                        if state.seq == last_seq:
+                            state.cond.wait(timeout=1.5)
+                        if state.seq == last_seq or state.latest_jpeg is None:
+                            continue
+                        frame = state.latest_jpeg
+                        last_seq = state.seq
+                    header = (
+                        b'--' + boundary + b'\r\n'
+                        b'Content-Type: image/jpeg\r\n'
+                        + f'Content-Length: {len(frame)}\r\n\r\n'.encode('ascii')
+                    )
+                    self.wfile.write(header)
+                    self.wfile.write(frame)
+                    self.wfile.write(b'\r\n')
+                    self.wfile.flush()
+            except Exception:
+                return
+
+    return Handler
+
+
+class _BpuDetector:
+    def __init__(self, model_path: str):
+        self.model = _hobot_dnn.load(model_path)[0]
+        self.scales = []
+        for idx in range(len(self.model.outputs)):
+            sc = getattr(self.model.outputs[idx].properties, 'scale_data', None)
+            self.scales.append(np.asarray(sc, dtype=np.float32) if sc is not None and len(sc) else None)
+        self.has_seg = len(self.model.outputs) >= 10
+        self.proto_scale = float(self.scales[9][0]) if (self.has_seg and self.scales[9] is not None) else 1.0
 
 
 class HP60CVisionNode(Node):
@@ -78,44 +164,50 @@ class HP60CVisionNode(Node):
         self.declare_parameter('rgb_topic', '/ascamera_hp60c/camera_publisher/rgb0/image')
         self.declare_parameter('depth_topic', '/ascamera_hp60c/camera_publisher/depth0/image_raw')
         self.declare_parameter('info_topic', '/ascamera_hp60c/camera_publisher/rgb0/camera_info')
-        self.declare_parameter('bpu_model_path', DEFAULT_MODEL)
-        self.declare_parameter('conf_threshold', 0.38)
-        self.declare_parameter('jpeg_quality', 74)
-        self.declare_parameter('publish_hz', 12.0)
+        self.declare_parameter('det_model_path', DET_MODEL_PATH)
+        self.declare_parameter('seg_model_path', SEG_MODEL_PATH)
+        self.declare_parameter('mjpeg_port', 8089)
+        self.declare_parameter('conf_threshold', 0.36)
+        self.declare_parameter('jpeg_quality', 68)
 
         rgb_topic = str(self.get_parameter('rgb_topic').value)
         depth_topic = str(self.get_parameter('depth_topic').value)
         info_topic = str(self.get_parameter('info_topic').value)
-        model_path = str(self.get_parameter('bpu_model_path').value)
+        det_path = str(self.get_parameter('det_model_path').value)
+        seg_path = str(self.get_parameter('seg_model_path').value)
+        mjpeg_port = int(self.get_parameter('mjpeg_port').value)
         self.conf_thresh = float(self.get_parameter('conf_threshold').value)
         self.logit_thresh = math.log(self.conf_thresh / max(1e-4, 1.0 - self.conf_thresh))
         self.jpeg_quality = int(self.get_parameter('jpeg_quality').value)
-        pub_hz = float(self.get_parameter('publish_hz').value)
 
-        # Intrinsics (updated dynamically from CameraInfo when available)
         self.fx = 587.521
         self.fy = 587.645
         self.cx = 334.862
         self.cy = 236.574
 
-        # BPU model setup
-        self.bpu_model = None
-        self.bpu_scales = []
-        self.proto_scale = 1.0
+        # Pre-filled 640x640 NV12 buffer: Y=114, UV=128 in letterbox borders (top/bottom 80px)
+        self.nv12_buf = np.empty(640 * 640 * 3 // 2, dtype=np.uint8)
+        self.nv12_buf[:640 * 640].fill(114)
+        self.nv12_buf[640 * 640:].fill(128)
         self.dfl_bins = np.arange(16, dtype=np.float32)
-        self.letterbox_buf = np.full((640, 640, 3), 114, dtype=np.uint8)
+
+        self.det_bpu = None
+        self.seg_bpu = None
         if _hobot_dnn is not None:
-            try:
-                loaded = _hobot_dnn.load(model_path)
-                self.bpu_model = loaded[0]
-                for idx in range(len(self.bpu_model.outputs)):
-                    sc = getattr(self.bpu_model.outputs[idx].properties, 'scale_data', None)
-                    self.bpu_scales.append(np.asarray(sc, dtype=np.float32) if sc is not None and len(sc) else None)
-                if len(self.bpu_scales) > 9 and self.bpu_scales[9] is not None:
-                    self.proto_scale = float(self.bpu_scales[9][0])
-                self.get_logger().info(f'Loaded RDK X5 BPU model: {model_path}')
-            except Exception as exc:
-                self.get_logger().warn(f'BPU model load failed ({exc}); running depth/ORB modes only')
+            for attr, path, label in (
+                ('det_bpu', det_path, 'YOLOv8-Det'),
+                ('seg_bpu', seg_path, 'YOLOv8-Seg'),
+            ):
+                try:
+                    setattr(self, attr, _BpuDetector(path))
+                    self.get_logger().info(f'Loaded BPU {label}: {path}')
+                except Exception as exc:
+                    self.get_logger().warn(f'Failed to load {label} ({exc})')
+
+        self.mjpeg_state = MjpegStreamState()
+        self.mjpeg_srv = _MjpegHTTPServer(('0.0.0.0', mjpeg_port), _make_mjpeg_handler(self.mjpeg_state))
+        threading.Thread(target=self.mjpeg_srv.serve_forever, daemon=True).start()
+        self.get_logger().info(f'MJPEG stream server listening on http://0.0.0.0:{mjpeg_port}/stream.mjpg')
 
         qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -127,25 +219,43 @@ class HP60CVisionNode(Node):
         self.sub_depth = self.create_subscription(Image, depth_topic, self.depth_cb, qos)
         self.sub_info = self.create_subscription(CameraInfo, info_topic, self.info_cb, qos)
         self.sub_cmd = self.create_subscription(String, '/workbench/command', self.cmd_cb, 10)
-        self.pub_comp = self.create_publisher(CompressedImage, '/workbench/vision/compressed', 3)
+        self.pub_comp = self.create_publisher(CompressedImage, '/workbench/vision/compressed', 2)
         self.pub_det = self.create_publisher(String, '/workbench/detections', 5)
 
-        self.modes = ['BPU_RGBD_3D', 'SPLIT_FUSION', 'DEPTH_HEATMAP', 'ORB_FEATURES']
-        self.mode_idx = 0 if self.bpu_model is not None else 2
+        self.modes = ['BPU_TURBO', 'BPU_SEG_3D', 'SPLIT_FUSION', 'DEPTH_HEATMAP', 'ORB_FEATURES']
+        if self.det_bpu is None and self.seg_bpu is None:
+            self.mode_idx = 3
+        elif self.det_bpu is not None:
+            self.mode_idx = 0
+        else:
+            self.mode_idx = 1
+
+        self.frame_lock = threading.Lock()
+        self.frame_cond = threading.Condition(self.frame_lock)
         self.latest_rgb = None
         self.latest_depth = None
         self.rgb_seq = 0
-        self.last_infer_seq = -1
-        self.cached_dets = []
-        self.cached_bpu_ms = 0.0
-        self.orb = cv2.ORB_create(nfeatures=240)
-        self.last_pub_ts = time.monotonic()
-        self.fps = 0.0
+        self.depth_seq = 0
 
-        self.create_timer(1.0 / max(2.0, pub_hz), self.process_and_publish)
-        self.get_logger().info(
-            f'HP60CVisionNode ready | mode={self.modes[self.mode_idx]} | rgb={rgb_topic}'
-        )
+        self.orb = cv2.ORB_create(nfeatures=200)
+        self.fps = 0.0
+        self.last_pub_ts = time.monotonic()
+        self.running = True
+
+        self.worker_thread = threading.Thread(target=self._vision_worker, daemon=True)
+        self.worker_thread.start()
+        self.get_logger().info(f'HP60CVisionNode ready | mode={self.modes[self.mode_idx]}')
+
+    def destroy_node(self):
+        self.running = False
+        with self.frame_cond:
+            self.frame_cond.notify_all()
+        try:
+            self.mjpeg_srv.shutdown()
+            self.mjpeg_srv.server_close()
+        except Exception:
+            pass
+        super().destroy_node()
 
     def info_cb(self, msg: CameraInfo):
         if len(msg.k) >= 9 and msg.k[0] > 10.0 and msg.k[4] > 10.0:
@@ -170,10 +280,15 @@ class HP60CVisionNode(Node):
         enc = msg.encoding.lower()
         try:
             if enc in ('bgr8', '8uc3'):
-                self.latest_rgb = arr.reshape((msg.height, msg.width, 3))
+                bgr = arr.reshape((msg.height, msg.width, 3)).copy()
             elif enc == 'rgb8':
-                self.latest_rgb = cv2.cvtColor(arr.reshape((msg.height, msg.width, 3)), cv2.COLOR_RGB2BGR)
-            self.rgb_seq += 1
+                bgr = cv2.cvtColor(arr.reshape((msg.height, msg.width, 3)), cv2.COLOR_RGB2BGR)
+            else:
+                return
+            with self.frame_cond:
+                self.latest_rgb = bgr
+                self.rgb_seq += 1
+                self.frame_cond.notify()
         except Exception:
             pass
 
@@ -181,34 +296,58 @@ class HP60CVisionNode(Node):
         enc = msg.encoding.lower()
         try:
             if enc in ('16uc1', 'mono16'):
-                self.latest_depth = np.frombuffer(msg.data, dtype=np.uint16).reshape((msg.height, msg.width))
+                d = np.frombuffer(msg.data, dtype=np.uint16).reshape((msg.height, msg.width)).copy()
             elif enc == '32fc1':
                 arr_m = np.frombuffer(msg.data, dtype=np.float32).reshape((msg.height, msg.width))
-                self.latest_depth = np.clip(arr_m * 1000.0, 0, 65535).astype(np.uint16)
+                d = np.clip(arr_m * 1000.0, 0, 65535).astype(np.uint16)
+            else:
+                return
+            with self.frame_cond:
+                self.latest_depth = d
+                self.depth_seq += 1
+                if self.latest_rgb is None:
+                    self.frame_cond.notify()
         except Exception:
             pass
 
-    def _run_bpu_yolov8_seg(self, bgr: np.ndarray, depth_mm: np.ndarray | None):
-        if self.bpu_model is None:
-            return [], 0.0
-
+    def _encode_nv12_fast(self, bgr: np.ndarray):
         h, w = bgr.shape[:2]
         if w == 640 and h == 480:
             scale, dx, dy = 1.0, 0, 80
-            self.letterbox_buf.fill(114)
-            self.letterbox_buf[80:560, :640] = bgr
-        else:
-            scale = min(640.0 / w, 640.0 / h)
-            nw, nh = int(round(w * scale)), int(round(h * scale))
-            dx, dy = (640 - nw) // 2, (640 - nh) // 2
-            self.letterbox_buf.fill(114)
-            self.letterbox_buf[dy:dy + nh, dx:dx + nw] = cv2.resize(bgr, (nw, nh))
+            yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420).reshape((-1,))
+            y_sz = 640 * 480
+            uv_sz = y_sz // 4
+            # Write directly into the middle [80:560] slice of pre-padded 640x640 NV12
+            self.nv12_buf[80 * 640:560 * 640] = yuv[:y_sz]
+            uv = yuv[y_sz:].reshape((2, uv_sz)).transpose((1, 0)).reshape((-1,))
+            uv_base = 640 * 640
+            self.nv12_buf[uv_base + 40 * 640:uv_base + 280 * 640] = uv
+            return self.nv12_buf, scale, dx, dy
+
+        scale = min(640.0 / w, 640.0 / h)
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        dx, dy = (640 - nw) // 2, (640 - nh) // 2
+        canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+        canvas[dy:dy + nh, dx:dx + nw] = cv2.resize(bgr, (nw, nh))
+        yuv = cv2.cvtColor(canvas, cv2.COLOR_BGR2YUV_I420).reshape((-1,))
+        area = 640 * 640
+        nv12 = np.empty_like(yuv)
+        nv12[:area] = yuv[:area]
+        nv12[area:] = yuv[area:].reshape((2, area // 4)).transpose((1, 0)).reshape((-1,))
+        return nv12, scale, dx, dy
+
+    def _run_bpu(self, det_obj: _BpuDetector, bgr: np.ndarray, depth_mm: np.ndarray | None):
+        if det_obj is None:
+            return [], 0.0
+
+        h, w = bgr.shape[:2]
+        nv12, scale, dx, dy = self._encode_nv12_fast(bgr)
 
         t0 = time.monotonic()
-        outs = self.bpu_model.forward(_bgr_to_nv12(self.letterbox_buf))
+        outs = det_obj.model.forward(nv12)
         bpu_ms = (time.monotonic() - t0) * 1000.0
 
-        has_seg = len(outs) >= 10
+        has_seg = det_obj.has_seg
         step_heads = 3 if has_seg else 2
 
         all_boxes, all_scores, all_cids, all_mcoef = [], [], [], []
@@ -216,7 +355,7 @@ class HP60CVisionNode(Node):
             base = idx_head * step_heads
             cls_logits = outs[base].buffer[0]
             box_raw = outs[base + 1].buffer[0]
-            b_scale = self.bpu_scales[base + 1]
+            b_scale = det_obj.scales[base + 1]
 
             max_logits = cls_logits.max(axis=-1)
             ys, xs = np.where(max_logits >= self.logit_thresh)
@@ -244,7 +383,7 @@ class HP60CVisionNode(Node):
 
             if has_seg:
                 mcf = outs[base + 2].buffer[0][ys, xs].astype(np.float32)
-                m_scale = self.bpu_scales[base + 2]
+                m_scale = det_obj.scales[base + 2]
                 if m_scale is not None:
                     mcf = mcf * m_scale
                 all_mcoef.append(mcf)
@@ -275,37 +414,54 @@ class HP60CVisionNode(Node):
             cid = int(cids[idx])
             cls_name = COCO_NAMES[cid] if cid < len(COCO_NAMES) else f'cls_{cid}'
 
-            # Slice segmentation mask only within bbox in 160x160 prototype space
-            mask_roi = None
+            # Extract low-res 160x160 contours inside bbox (zero heavy full-res blend!)
+            contours_img = None
+            mask_low = None
+            px1 = py1 = px2 = py2 = 0
             if proto is not None and mcoef is not None:
                 px1 = max(0, min(159, int(bx * 0.25)))
                 py1 = max(0, min(159, int(by * 0.25)))
                 px2 = max(px1 + 1, min(160, int(math.ceil((bx + bw) * 0.25))))
                 py2 = max(py1 + 1, min(160, int(math.ceil((by + bh) * 0.25))))
-                sub_p = proto[py1:py2, px1:px2, :].astype(np.float32) * self.proto_scale
-                logits_m = np.tensordot(sub_p, mcoef[idx], axes=([2], [0]))
-                prob_m = 1.0 / (1.0 + np.exp(-np.clip(logits_m, -15.0, 15.0)))
-                resized_m = cv2.resize(prob_m, (ix2 - ix1, iy2 - iy1), interpolation=cv2.INTER_LINEAR)
-                mask_roi = resized_m > 0.48
+                sub_p = proto[py1:py2, px1:px2, :].astype(np.float32)
+                scaled_coef = mcoef[idx] * det_obj.proto_scale
+                logits_m = np.tensordot(sub_p, scaled_coef, axes=([2], [0]))
+                mask_low = (logits_m > 0.0).astype(np.uint8)
+                cnts, _ = cv2.findContours(mask_low, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if cnts:
+                    contours_img = []
+                    for c in cnts:
+                        if cv2.contourArea(c) < 6:
+                            continue
+                        # Map prototype (px, py) -> input (x4) -> original image
+                        c_f = c.astype(np.float32)
+                        c_f[:, 0, 0] = (c_f[:, 0, 0] + px1) * 4.0
+                        c_f[:, 0, 1] = (c_f[:, 0, 1] + py1) * 4.0
+                        c_f[:, 0, 0] = (c_f[:, 0, 0] - dx) / scale
+                        c_f[:, 0, 1] = (c_f[:, 0, 1] - dy) / scale
+                        contours_img.append(c_f.astype(np.int32))
 
-            # Fuse with aligned metric depth inside mask (or center box crop fallback)
+            # Aligned depth measurement: fast low-res nearest sample inside mask or center box ROI
             x_fwd = y_left = z_up = dist_m = angle_deg = None
             if depth_mm is not None and dw == w and dh == h:
-                d_roi = depth_mm[iy1:iy2, ix1:ix2]
-                valid = (d_roi >= 180) & (d_roi <= 6500)
-                if mask_roi is not None:
-                    masked_vals = d_roi[mask_roi & valid]
-                else:
-                    masked_vals = np.empty(0, dtype=np.uint16)
+                masked_vals = np.empty(0, dtype=np.uint16)
+                if mask_low is not None and np.any(mask_low):
+                    # Sample depth at 1/4 stride aligning with 160x160 mask without allocating full-res mask
+                    d_sub = depth_mm[iy1:iy2:4, ix1:ix2:4]
+                    mh, mw = d_sub.shape
+                    if mh > 0 and mw > 0:
+                        m_fit = cv2.resize(mask_low, (mw, mh), interpolation=cv2.INTER_NEAREST) > 0
+                        masked_vals = d_sub[m_fit & (d_sub >= 180) & (d_sub <= 6500)]
 
-                if masked_vals.size < 12:
-                    mh, mw = d_roi.shape
-                    cy0, cy1 = mh // 4, max(mh // 4 + 1, (3 * mh) // 4)
-                    cx0, cx1 = mw // 4, max(mw // 4 + 1, (3 * mw) // 4)
-                    c_roi = d_roi[cy0:cy1, cx0:cx1]
+                if masked_vals.size < 6:
+                    d_roi = depth_mm[iy1:iy2, ix1:ix2]
+                    rh, rw = d_roi.shape
+                    cy0, cy1 = rh // 4, max(rh // 4 + 1, (3 * rh) // 4)
+                    cx0, cx1 = rw // 4, max(rw // 4 + 1, (3 * rw) // 4)
+                    c_roi = d_roi[cy0:cy1:2, cx0:cx1:2]
                     masked_vals = c_roi[(c_roi >= 180) & (c_roi <= 6500)]
 
-                if masked_vals.size >= 5:
+                if masked_vals.size >= 4:
                     z_cam = float(np.percentile(masked_vals, 35)) / 1000.0
                     uc = 0.5 * (ix1 + ix2)
                     vc = 0.5 * (iy1 + iy2)
@@ -322,7 +478,7 @@ class HP60CVisionNode(Node):
                 'cid': cid,
                 'conf': round(float(scores[idx]), 2),
                 'bbox': [ix1, iy1, ix2, iy2],
-                'mask': mask_roi,
+                'contours': contours_img,
                 'x_fwd': x_fwd,
                 'y_left': y_left,
                 'z_up': z_up,
@@ -344,18 +500,12 @@ class HP60CVisionNode(Node):
             cv2.line(img, (px, py), (px + sx * cl, py), color, thick, cv2.LINE_AA)
             cv2.line(img, (px, py), (px, py + sy * cl), color, thick, cv2.LINE_AA)
 
-    def _overlay_detections(self, canvas: np.ndarray, dets: list, draw_masks: bool = True):
+    def _overlay_detections(self, canvas: np.ndarray, dets: list, draw_contours: bool = True):
         for d in dets:
             x1, y1, x2, y2 = d['bbox']
             col = PALETTE_BGR[0] if d['cls'] == 'person' else PALETTE_BGR[1 + (d['cid'] % (len(PALETTE_BGR) - 1))]
-            if draw_masks and d['mask'] is not None:
-                roi = canvas[y1:y2, x1:x2]
-                m = d['mask']
-                if m.shape == roi.shape[:2] and np.any(m):
-                    tint = np.empty_like(roi)
-                    tint[:] = col
-                    blended = cv2.addWeighted(roi, 0.58, tint, 0.42, 0.0)
-                    roi[m] = blended[m]
+            if draw_contours and d.get('contours'):
+                cv2.drawContours(canvas, d['contours'], -1, col, 2, cv2.LINE_AA)
 
             self._draw_corner_box(canvas, x1, y1, x2, y2, col, 2)
             if d['dist'] is not None:
@@ -395,7 +545,6 @@ class HP60CVisionNode(Node):
         for kp in kps:
             x, y = int(kp.pt[0]), int(kp.pt[1])
             cv2.circle(vis, (x, y), max(2, int(kp.size * 0.12)), (0, 255, 160), 1)
-            cv2.drawMarker(vis, (x, y), (0, 210, 255), cv2.MARKER_CROSS, 6, 1)
         return vis, len(kps)
 
     def _publish_detections_json(self, mode: str, dets: list, bpu_ms: float):
@@ -423,77 +572,90 @@ class HP60CVisionNode(Node):
         }
         self.pub_det.publish(String(data=json.dumps(payload)))
 
-    def process_and_publish(self):
-        if self.latest_rgb is None and self.latest_depth is None:
-            return
+    def _vision_worker(self):
+        last_rgb_seq = -1
+        last_depth_seq = -1
+        while self.running and rclpy.ok():
+            with self.frame_cond:
+                while self.running and self.rgb_seq == last_rgb_seq and self.depth_seq == last_depth_seq:
+                    self.frame_cond.wait(timeout=0.2)
+                if not self.running:
+                    break
+                rgb = self.latest_rgb
+                depth = self.latest_depth
+                cur_r = self.rgb_seq
+                cur_d = self.depth_seq
+                if rgb is None and depth is None:
+                    continue
+                # Prefer triggering on new RGB; if no RGB yet, allow depth fallback
+                if rgb is not None and cur_r == last_rgb_seq:
+                    continue
+                last_rgb_seq = cur_r
+                last_depth_seq = cur_d
 
-        now = time.monotonic()
-        dt = max(1e-3, now - self.last_pub_ts)
-        self.fps = 0.8 * self.fps + 0.2 * (1.0 / dt)
-        self.last_pub_ts = now
+            now = time.monotonic()
+            dt = max(1e-3, now - self.last_pub_ts)
+            self.fps = 0.75 * self.fps + 0.25 * (1.0 / dt)
+            self.last_pub_ts = now
 
-        mode = self.modes[self.mode_idx]
-        if self.latest_rgb is not None and self.rgb_seq != self.last_infer_seq:
-            self.last_infer_seq = self.rgb_seq
-            if mode in ('BPU_RGBD_3D', 'SPLIT_FUSION', 'DEPTH_HEATMAP') and self.bpu_model is not None:
-                self.cached_dets, self.cached_bpu_ms = self._run_bpu_yolov8_seg(
-                    self.latest_rgb, self.latest_depth
-                )
-            else:
-                self.cached_dets = []
-                self.cached_bpu_ms = 0.0
+            mode = self.modes[self.mode_idx]
+            dets, bpu_ms = [], 0.0
+            if rgb is not None:
+                if mode == 'BPU_TURBO' and (self.det_bpu or self.seg_bpu):
+                    dets, bpu_ms = self._run_bpu(self.det_bpu or self.seg_bpu, rgb, depth)
+                elif mode in ('BPU_SEG_3D', 'SPLIT_FUSION', 'DEPTH_HEATMAP') and (self.seg_bpu or self.det_bpu):
+                    dets, bpu_ms = self._run_bpu(self.seg_bpu or self.det_bpu, rgb, depth)
 
-        dets = self.cached_dets
-        bpu_ms = self.cached_bpu_ms
-        self._publish_detections_json(mode, dets, bpu_ms)
+            self._publish_detections_json(mode, dets, bpu_ms)
 
-        vis = None
-        extra = ''
-        dists = [d['dist'] for d in dets if d['dist'] is not None]
-        nearest_str = f'{min(dists):.2f}m' if dists else '--'
+            vis = None
+            extra = ''
+            dists = [d['dist'] for d in dets if d['dist'] is not None]
+            nearest_str = f'{min(dists):.2f}m' if dists else '--'
 
-        if mode == 'BPU_RGBD_3D' and self.latest_rgb is not None:
-            vis = self.latest_rgb.copy()
-            self._overlay_detections(vis, dets, draw_masks=True)
-            extra = f'BPU:{bpu_ms:.1f}ms | OBJ:{len(dets)} | NEAR:{nearest_str}'
-        elif mode == 'SPLIT_FUSION' and self.latest_rgb is not None and self.latest_depth is not None:
-            left = self.latest_rgb.copy()
-            self._overlay_detections(left, dets, draw_masks=True)
-            right, dist_c = self._render_depth(self.latest_depth)
-            self._overlay_detections(right, dets, draw_masks=False)
-            vis = np.hstack([cv2.resize(left, (320, 240)), cv2.resize(right, (320, 240))])
-            extra = f'BPU:{bpu_ms:.1f}ms | OBJ:{len(dets)} | C:{dist_c:.2f}m'
-        elif mode == 'DEPTH_HEATMAP' and self.latest_depth is not None:
-            vis, dist_c = self._render_depth(self.latest_depth)
-            self._overlay_detections(vis, dets, draw_masks=False)
-            extra = f'CENTER:{dist_c:.2f}m | OBJ:{len(dets)}'
-        elif mode == 'ORB_FEATURES' and self.latest_rgb is not None:
-            vis, nkp = self._render_orb(self.latest_rgb)
-            extra = f'ORB_KPS:{nkp} (VSLAM FRONT-END)'
-        elif self.latest_depth is not None:
-            vis, dist_c = self._render_depth(self.latest_depth)
-            extra = f'CENTER:{dist_c:.2f}m'
+            if mode in ('BPU_TURBO', 'BPU_SEG_3D') and rgb is not None:
+                vis = rgb
+                self._overlay_detections(vis, dets, draw_contours=(mode == 'BPU_SEG_3D'))
+                extra = f'BPU:{bpu_ms:.1f}ms | OBJ:{len(dets)} | NEAR:{nearest_str}'
+            elif mode == 'SPLIT_FUSION' and rgb is not None and depth is not None:
+                left = rgb
+                self._overlay_detections(left, dets, draw_contours=True)
+                right, dist_c = self._render_depth(depth)
+                self._overlay_detections(right, dets, draw_contours=False)
+                vis = np.hstack([cv2.resize(left, (320, 240)), cv2.resize(right, (320, 240))])
+                extra = f'BPU:{bpu_ms:.1f}ms | OBJ:{len(dets)} | C:{dist_c:.2f}m'
+            elif mode == 'DEPTH_HEATMAP' and depth is not None:
+                vis, dist_c = self._render_depth(depth)
+                self._overlay_detections(vis, dets, draw_contours=False)
+                extra = f'CENTER:{dist_c:.2f}m | OBJ:{len(dets)}'
+            elif mode == 'ORB_FEATURES' and rgb is not None:
+                vis, nkp = self._render_orb(rgb)
+                extra = f'ORB_KPS:{nkp} (VSLAM FRONT-END)'
+            elif depth is not None:
+                vis, dist_c = self._render_depth(depth)
+                extra = f'CENTER:{dist_c:.2f}m'
 
-        if vis is None:
-            return
+            if vis is None:
+                continue
 
-        h, w = vis.shape[:2]
-        if w > 640:
-            vis = cv2.resize(vis, (640, int(h * 640 / w)))
             h, w = vis.shape[:2]
+            cv2.rectangle(vis, (0, 0), (w, 24), (10, 14, 20), -1)
+            hud = f'{mode} | {self.fps:.1f}FPS | {extra}'
+            cv2.putText(vis, hud, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 235, 195), 1, cv2.LINE_AA)
 
-        cv2.rectangle(vis, (0, 0), (w, 24), (10, 14, 20), -1)
-        hud = f'HP60C:{mode} | {self.fps:.1f}FPS | {extra}'
-        cv2.putText(vis, hud, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 235, 195), 1, cv2.LINE_AA)
+            ok, enc = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+            if not ok:
+                continue
+            jpg_bytes = enc.tobytes()
+            self.mjpeg_state.push(jpg_bytes)
 
-        ok, enc = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
-        if ok:
-            out = CompressedImage()
-            out.header.stamp = self.get_clock().now().to_msg()
-            out.header.frame_id = 'ascamera_hp60c_camera_link_0'
-            out.format = 'jpeg'
-            out.data = enc.tobytes()
-            self.pub_comp.publish(out)
+            if self.pub_comp.get_subscription_count() > 0:
+                out = CompressedImage()
+                out.header.stamp = self.get_clock().now().to_msg()
+                out.header.frame_id = 'ascamera_hp60c_camera_link_0'
+                out.format = 'jpeg'
+                out.data = jpg_bytes
+                self.pub_comp.publish(out)
 
 
 def main(args=None):

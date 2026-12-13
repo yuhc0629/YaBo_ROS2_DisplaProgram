@@ -43,6 +43,7 @@ def generate_launch_description():
     enable_slam = LaunchConfiguration('enable_slam')
     require_deadman = LaunchConfiguration('require_deadman')
     http_port = LaunchConfiguration('http_port')
+    mjpeg_port = LaunchConfiguration('mjpeg_port')
 
     robot_description = ParameterValue(Command(['xacro ', str(urdf_path)]), value_type=str)
 
@@ -52,12 +53,14 @@ def generate_launch_description():
                               description='LiDAR driver: c1 (Slamtec RPLIDAR C1) or tmini (YDLIDAR)'),
         DeclareLaunchArgument('enable_camera', default_value='true',
                               description='Launch Angstrong HP60C depth camera + vision node'),
-        DeclareLaunchArgument('enable_slam', default_value='true',
-                              description='Launch Cartographer 2D SLAM'),
+        DeclareLaunchArgument('enable_slam', default_value='false',
+                              description='Auto-start Cartographer 2D SLAM (toggleable anytime at runtime)'),
         DeclareLaunchArgument('require_deadman', default_value='false',
                               description='True = hold R1 to drive; False = press Btn9 to toggle unlock'),
         DeclareLaunchArgument('http_port', default_value='8088',
                               description='Workbench HTTP/WebSocket port'),
+        DeclareLaunchArgument('mjpeg_port', default_value='8089',
+                              description='Direct MJPEG video stream port'),
 
         # 1. Rosmaster M1 URDF & Robot State Publisher
         Node(
@@ -102,28 +105,7 @@ def generate_launch_description():
             condition=LaunchConfigurationEquals('lidar_type', 'tmini'),
         ),
 
-        # 5. Cartographer 2D SLAM (10m exhibition hall config)
-        Node(
-            package='cartographer_ros',
-            executable='cartographer_node',
-            name='cartographer_node',
-            output='screen',
-            arguments=[
-                '-configuration_directory', carto_cfg_dir,
-                '-configuration_basename', 'm1_cartographer_2d.lua',
-            ],
-            condition=IfCondition(enable_slam),
-        ),
-        Node(
-            package='cartographer_ros',
-            executable='cartographer_occupancy_grid_node',
-            name='cartographer_occupancy_grid_node',
-            output='screen',
-            parameters=[{'resolution': 0.05, 'publish_period_sec': 0.5}],
-            condition=IfCondition(enable_slam),
-        ),
-
-        # 6. Angstrong HP60C 3D Depth Camera + Depth Heatmap / ORB Vision Node
+        # 5. Angstrong HP60C 3D Depth Camera + High-FPS BPU + MJPEG Stream Node
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(hp60c_launch),
             condition=IfCondition(enable_camera),
@@ -133,10 +115,11 @@ def generate_launch_description():
             executable='hp60c_vision_node',
             name='hp60c_vision_node',
             output='screen',
+            parameters=[{'mjpeg_port': mjpeg_port}],
             condition=IfCondition(enable_camera),
         ),
 
-        # 7. DragonRise Gamepad Driver + Upgraded Safe Mecanum Teleop
+        # 6. DragonRise Gamepad Driver + Upgraded Safe Mecanum Teleop
         Node(
             package='joy',
             executable='joy_node',
@@ -151,12 +134,18 @@ def generate_launch_description():
             parameters=[gamepad_cfg, {'require_deadman': require_deadman}],
         ),
 
-        # 8. 10-inch HDMI WebSocket/HTTP Engineering Workbench Bridge
+        # 7. 10-inch HDMI WebSocket/HTTP Bridge + On-Demand Runtime Cartographer Supervisor
         Node(
             package='m1_web_workbench',
             executable='m1_workbench_bridge',
             name='m1_workbench_bridge',
             output='screen',
-            parameters=[{'http_port': http_port, 'web_dir': web_dir}],
+            parameters=[{
+                'http_port': http_port,
+                'mjpeg_port': mjpeg_port,
+                'web_dir': web_dir,
+                'carto_cfg_dir': carto_cfg_dir,
+                'slam_autostart': enable_slam,
+            }],
         ),
     ])

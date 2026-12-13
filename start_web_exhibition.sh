@@ -7,8 +7,10 @@ set -e
 
 WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${PORT:-8088}"
+MJPEG_PORT="${MJPEG_PORT:-8089}"
 DEADMAN="${REQUIRE_DEADMAN:-false}"
 LIDAR="${LIDAR_TYPE:-c1}"
+ENABLE_SLAM="${ENABLE_SLAM:-false}"
 
 echo "[Plan A] Stopping conflicting factory/previous processes (current session only)..."
 pkill -TERM -f "ros2 launch m1_web_workbench" 2>/dev/null || true
@@ -35,9 +37,9 @@ export CAMERA_TYPE=nuwa
 export INIT_SERVO_S1=90
 export INIT_SERVO_S2=30
 
-echo "[Plan A] Launching Rosmaster M1 Web SLAM & Telemetry Workbench (LIDAR=$LIDAR, ROS_DOMAIN_ID=$ROS_DOMAIN_ID)..."
+echo "[Plan A] Launching Rosmaster M1 BPU+LiDAR Fusion Workbench (LIDAR=$LIDAR, ENABLE_SLAM=$ENABLE_SLAM, ROS_DOMAIN_ID=$ROS_DOMAIN_ID)..."
 ros2 launch m1_web_workbench m1_web_exhibition.launch.py \
-  lidar_type:="$LIDAR" http_port:="$PORT" require_deadman:="$DEADMAN" &
+  lidar_type:="$LIDAR" http_port:="$PORT" mjpeg_port:="$MJPEG_PORT" enable_slam:="$ENABLE_SLAM" require_deadman:="$DEADMAN" &
 ROS_PID=$!
 
 trap 'echo "[Plan A] Shutting down..."; kill $ROS_PID 2>/dev/null || true; wait $ROS_PID 2>/dev/null || true' EXIT INT TERM

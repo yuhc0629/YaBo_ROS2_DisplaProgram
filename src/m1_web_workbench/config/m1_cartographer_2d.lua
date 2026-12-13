@@ -1,4 +1,4 @@
--- Cartographer 2D SLAM tuned for Rosmaster M1 + YDLIDAR T-mini Pro (10m exhibition hall)
+-- Cartographer 2D SLAM tuned for Rosmaster M1 + Slamtec RPLIDAR C1 (CPU-friendly on RDK X5)
 -- Uses pure laser scan matching (use_odometry=false) to avoid mecanum lateral wheel slip drift.
 
 include "map_builder.lua"
@@ -21,9 +21,9 @@ options = {
   num_subdivisions_per_laser_scan = 1,
   num_point_clouds = 0,
   lookup_transform_timeout_sec = 0.2,
-  submap_publish_period_sec = 0.3,
-  pose_publish_period_sec = 5e-3,
-  trajectory_publish_period_sec = 30e-3,
+  submap_publish_period_sec = 0.5,
+  pose_publish_period_sec = 0.03,
+  trajectory_publish_period_sec = 0.05,
   rangefinder_sampling_ratio = 1.,
   odometry_sampling_ratio = 1.,
   fixed_frame_pose_sampling_ratio = 1.,
@@ -37,8 +37,9 @@ TRAJECTORY_BUILDER_2D.min_range = 0.12
 TRAJECTORY_BUILDER_2D.max_range = 10.0
 TRAJECTORY_BUILDER_2D.missing_data_ray_length = 4.0
 TRAJECTORY_BUILDER_2D.use_imu_data = false
-TRAJECTORY_BUILDER_2D.use_online_correlative_scan_matching = true
-TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = math.rad(0.1)
+TRAJECTORY_BUILDER_2D.use_online_correlative_scan_matching = false
+TRAJECTORY_BUILDER_2D.motion_filter.max_distance_meters = 0.12
+TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = math.rad(1.5)
 TRAJECTORY_BUILDER_2D.submaps.num_range_data = 60
 
 POSE_GRAPH.constraint_builder.min_score = 0.65
