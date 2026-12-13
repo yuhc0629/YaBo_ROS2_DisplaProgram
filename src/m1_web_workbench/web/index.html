@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rosmaster M1 // RDK-X5 SLAM &amp; Telemetry Workbench</title>
+<style>
+  :root {
+    --bg: #090d12; --panel: #10161f; --head: #151e2a; --border: #203042;
+    --text: #d6e4f0; --muted: #6e859c;
+    --cyan: #00e5ff; --green: #00e676; --amber: #ffb300; --red: #ff3d57; --purple: #b388ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+    font-size: 12px;
+  }
+  .app { display: grid; grid-template-rows: 38px 1fr 26px; width: 100vw; height: 100vh; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; background: #0d131c; border-bottom: 1px solid var(--border); gap: 8px;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.offline { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .badge { font-size: 10px; padding: 2px 6px; border: 1px solid var(--cyan); color: var(--cyan); background: rgba(0,229,255,0.08); }
+  .controls { display: flex; gap: 5px; }
+  .btn {
+    background: #141e2b; color: var(--text); border: 1px solid var(--border);
+    padding: 3px 8px; font-family: inherit; font-size: 11px; cursor: pointer; border-radius: 2px;
+  }
+  .btn:hover { border-color: var(--cyan); color: var(--cyan); }
+  .btn.active { background: rgba(0,229,255,0.18); border-color: var(--cyan); color: var(--cyan); }
+  .pills { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+  .pill { padding: 2px 7px; border: 1px solid var(--border); background: #0f1722; color: var(--muted); }
+  .pill.ok { border-color: rgba(0,230,118,0.5); color: var(--green); }
+  .pill.warn { border-color: rgba(255,179,0,0.6); color: var(--amber); }
+  .pill.danger { border-color: rgba(255,61,87,0.7); color: var(--red); background: rgba(255,61,87,0.1); }
+
+  .workspace { display: grid; grid-template-columns: 1.85fr 1fr; gap: 6px; padding: 6px; min-height: 0; }
+  .right-col { display: grid; grid-template-rows: 1fr 1.12fr; gap: 6px; min-height: 0; }
+  .panel { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); position: relative; overflow: hidden; min-height: 0; }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 8px; background: var(--head); border-bottom: 1px solid var(--border);
+    font-size: 11px; color: #9db4c9; flex-shrink: 0;
+  }
+  .panel-head .tag { color: var(--cyan); font-weight: 700; }
+  .panel-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  .hud-tl, .hud-bl, .hud-tr {
+    position: absolute; pointer-events: none;
+    background: rgba(9,13,18,0.80); border: 1px solid rgba(32,48,66,0.9);
+    padding: 5px 8px; font-size: 11px; line-height: 1.45;
+  }
+  .hud-tl { top: 8px; left: 8px; }
+  .hud-bl { bottom: 8px; left: 8px; color: var(--muted); }
+  .hud-tr { top: 8px; right: 8px; text-align: right; }
+  .kv span { color: var(--cyan); font-weight: 600; }
+  .kv.g span { color: var(--green); }
+  .kv.a span { color: var(--amber); }
+
+  #visionImg { width: 100%; height: 100%; object-fit: contain; background: #070a0e; display: none; }
+  #visionWait {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; color: var(--muted); gap: 6px;
+  }
+
+  .tele-grid { display: grid; grid-template-rows: 1fr 1fr 78px; gap: 4px; padding: 6px; height: 100%; }
+  .plot-box { position: relative; background: #0a0f16; border: 1px solid #1b2837; min-height: 0; }
+  .plot-title { position: absolute; top: 3px; left: 6px; font-size: 10px; color: #8da6bd; z-index: 2; pointer-events: none; }
+  .plot-val { position: absolute; top: 3px; right: 6px; font-size: 10px; z-index: 2; pointer-events: none; }
+  .log-box { background: #070b10; border: 1px solid #1b2837; padding: 4px 6px; font-size: 10px; line-height: 1.38; color: #86a0b8; overflow: hidden; }
+  .log-box div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; background: #0c121a; border-top: 1px solid var(--border); font-size: 10px; color: var(--muted);
+  }
+  .footer strong { color: var(--text); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <div id="connDot" class="dot offline"></div>
+      <span>ROSMASTER M1 // RDK-X5 SLAM WORKBENCH</span>
+      <span id="modeBadge" class="badge">CONNECTING</span>
+    </div>
+
+    <div class="controls">
+      <button id="btn2D" class="btn" onclick="setView('2D')">[A] 2D SLAM</button>
+      <button id="btn3D" class="btn active" onclick="setView('3D')">[B] 3D CLOUD</button>
+      <button id="btnFollow" class="btn active" onclick="toggleFollow()">FOLLOW</button>
+      <button class="btn" onclick="clearTrail()">[X] CLEAR</button>
+      <button class="btn" onclick="cycleVision()">[Y] HP60C MODE</button>
+    </div>
+
+    <div class="pills">
+      <div id="pillVolt" class="pill ok">BAT --.-V</div>
+      <div id="pillArm" class="pill danger">DRIVE: LOCKED</div>
+      <div id="pillGear" class="pill ok">G1 · 0.22m/s</div>
+      <div id="pillHz" class="pill">SCAN --Hz</div>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="panel">
+      <div class="panel-head">
+        <span><span class="tag">SLAM &amp; LIDAR //</span> Cartographer /map + YDLIDAR T-mini /scan + TF2</span>
+        <span id="viewHint">Drag: Orbit 3D · Wheel: Zoom · Fixed Frame: map</span>
+      </div>
+      <div class="panel-body">
+        <canvas id="slamCanvas"></canvas>
+        <div class="hud-tl">
+          <div class="kv">POSE X: <span id="hudX">0.000</span> m &nbsp; Y: <span id="hudY">0.000</span> m</div>
+          <div class="kv g">YAW: <span id="hudYaw">0.0</span>° &nbsp; OMNI: <span id="hudVel">0.00 / 0.00</span> m/s</div>
+          <div class="kv a">LIDAR: <span id="hudPts">0</span> rays / <span id="hudTrail">0</span> accumulated</div>
+        </div>
+        <div class="hud-tr">
+          <div style="color:#00e5ff;font-weight:700;">TF2 TREE (M1)</div>
+          <div>map → odom → base_footprint</div>
+          <div>└─ base_link → laser (T-mini)</div>
+          <div>└─ camera_link → hp60c_0</div>
+        </div>
+        <div class="hud-bl">
+          <div><span style="color:#ff5252;">■ X</span> <span style="color:#00e676;">■ Y</span> <span style="color:#448aff;">■ Z</span> &nbsp;|&nbsp; Grid: 1.0m &nbsp;|&nbsp; <span id="mapMeta">Map: waiting for /map...</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="right-col">
+      <div class="panel">
+        <div class="panel-head">
+          <span><span class="tag">HP60C RGB-D //</span> Metric Depth Heatmap &amp; ORB Features</span>
+          <span id="visHz">CAM --Hz</span>
+        </div>
+        <div class="panel-body">
+          <img id="visionImg" alt="HP60C Stream" />
+          <div id="visionWait">
+            <div style="color:#00e5ff;">Waiting for HP60C Depth Camera...</div>
+            <div style="font-size:10px;">/ascamera_hp60c/camera_publisher/depth0/image_raw</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <span><span class="tag">TELEMETRY //</span> Mecanum PID Loop &amp; 9-Axis IMU</span>
+          <span id="hzDetail">VEL --Hz | IMU --Hz | MAP --Hz</span>
+        </div>
+        <div class="panel-body">
+          <div class="tele-grid">
+            <div class="plot-box">
+              <div class="plot-title">PID VELOCITY · <span style="color:#00e5ff;">--- cmd_vel.x</span> &nbsp;<span style="color:#00e676;">━ vel_raw.x</span></div>
+              <div class="plot-val" id="valVel">cmd 0.00 | act 0.00 m/s</div>
+              <canvas id="plotVel"></canvas>
+            </div>
+            <div class="plot-box">
+              <div class="plot-title">9-AXIS IMU GYRO · <span style="color:#ffb300;">━ imu.gyro_z</span> &nbsp;<span style="color:#b388ff;">--- cmd_vel.wz</span></div>
+              <div class="plot-val" id="valImu">wz 0.00 rad/s</div>
+              <canvas id="plotImu"></canvas>
+            </div>
+            <div class="log-box" id="logBox">
+              <div>[INIT] Connecting to ws://127.0.0.1:8088/ws ...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div><strong>DRAGONRISE GAMEPAD:</strong> [Btn9] Unlock · L-Stick Omni(vx/vy) · R-Stick Yaw · D-Pad Gimbal · [L1] Gear · [A/B] 2D/3D · [X] Clear · [Y] Depth/ORB</div>
+    <div>Rosmaster M1 + RDK X5 (Plan A: Web Workbench)</div>
+  </div>
+</div>
+
+<script>
+let viewMode = '3D';
+let followRobot = true;
+let cam3D = { yaw: -0.78, pitch: 0.72, dist: 9.5, tx: 0, ty: 0 };
+let cam2D = { scale: 72, ox: 0, oy: 0 };
+let dragging = false, lastMouse = { x: 0, y: 0 };
+
+let pose = { x: 0, y: 0, yaw: 0, vx: 0, vy: 0, wz: 0 };
+let cmd = { vx: 0, vy: 0, wz: 0 };
+let imu = { wz: 0, az: 9.81 };
+let liveScan = [];
+let cloudTrail = [];
+let pathTrail = [];
+let mapData = null;
+let mapOffscreen = null;
+
+const MAX_PLOT = 140;
+const histCmdV = new Array(MAX_PLOT).fill(0);
+const histActV = new Array(MAX_PLOT).fill(0);
+const histImuW = new Array(MAX_PLOT).fill(0);
+const histCmdW = new Array(MAX_PLOT).fill(0);
+
+let ws = null;
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.onopen = () => {
+    document.getElementById('connDot').classList.remove('offline');
+    document.getElementById('modeBadge').textContent = 'M1 LIVE';
+  };
+  ws.onclose = () => {
+    document.getElementById('connDot').classList.add('offline');
+    document.getElementById('modeBadge').textContent = 'RECONNECTING';
+    setTimeout(connectWS, 1200);
+  };
+  ws.onmessage = (ev) => { try { handlePacket(JSON.parse(ev.data)); } catch (e) {} };
+}
+connectWS();
+
+function sendWS(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+function setView(m) {
+  viewMode = m;
+  document.getElementById('btn2D').classList.toggle('active', m === '2D');
+  document.getElementById('btn3D').classList.toggle('active', m === '3D');
+  document.getElementById('viewHint').textContent = m === '3D'
+    ? 'Drag: Orbit 3D · Wheel: Zoom · Fixed Frame: map'
+    : 'Drag: Pan 2D · Wheel: Zoom · Fixed Frame: map';
+}
+function toggleFollow() {
+  followRobot = !followRobot;
+  document.getElementById('btnFollow').classList.toggle('active', followRobot);
+}
+function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', name: 'CLEAR_TRAIL' }); }
+function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function handlePacket(pkt) {
+  if (pkt.mode) document.getElementById('modeBadge').textContent = pkt.mode;
+  if (pkt.pose) {
+    pose = pkt.pose;
+    const last = pathTrail[pathTrail.length - 1];
+    if (!last || Math.hypot(pose.x - last[0], pose.y - last[1]) > 0.04) {
+      pathTrail.push([pose.x, pose.y]);
+      if (pathTrail.length > 800) pathTrail.shift();
+    }
+  }
+  if (pkt.cmd) cmd = pkt.cmd;
+  if (pkt.imu) imu = pkt.imu;
+
+  histCmdV.push(cmd.vx || 0); histCmdV.shift();
+  histActV.push(pose.vx || 0); histActV.shift();
+  histImuW.push(imu.wz || 0); histImuW.shift();
+  histCmdW.push(cmd.wz || 0); histCmdW.shift();
+
+  if (pkt.voltage !== undefined && pkt.voltage > 0) {
+    const pv = document.getElementById('pillVolt');
+    pv.textContent = `BAT ${Number(pkt.voltage).toFixed(2)}V`;
+    pv.className = pkt.voltage < 10.5 ? 'pill danger' : (pkt.voltage < 11.2 ? 'pill warn' : 'pill ok');
+  }
+
+  if (pkt.scan) {
+    liveScan = pkt.scan;
+    const now = performance.now();
+    const c = Math.cos(pose.yaw), s = Math.sin(pose.yaw);
+    for (let i = 0; i < liveScan.length; i += 2) {
+      const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
+      cloudTrail.push([pose.x + lx * c - ly * s, pose.y + lx * s + ly * c, r, now]);
+    }
+    if (cloudTrail.length > 4200) cloudTrail.splice(0, cloudTrail.length - 4200);
+  }
+
+  if (pkt.map) {
+    mapData = pkt.map;
+    buildMapTexture(mapData);
+    document.getElementById('mapMeta').textContent = `Map: ${mapData.w}x${mapData.h} @ ${mapData.res}m/px`;
+  }
+
+  if (pkt.img) {
+    const imgEl = document.getElementById('visionImg');
+    imgEl.src = 'data:image/jpeg;base64,' + pkt.img;
+    imgEl.style.display = 'block';
+    document.getElementById('visionWait').style.display = 'none';
+  }
+
+  if (pkt.teleop) {
+    const pa = document.getElementById('pillArm');
+    if (!pkt.teleop.connected) { pa.textContent = 'JOY: WAIT'; pa.className = 'pill warn'; }
+    else if (pkt.teleop.deadman) { pa.textContent = 'DRIVE: ARMED'; pa.className = 'pill ok'; }
+    else { pa.textContent = 'DRIVE: LOCKED'; pa.className = 'pill danger'; }
+    document.getElementById('pillGear').textContent =
+      `G${pkt.teleop.gear || 1} · ${Number(pkt.teleop.v_max || 0.22).toFixed(2)}m/s`;
+  }
+
+  if (pkt.hz) {
+    document.getElementById('pillHz').textContent = `SCAN ${(pkt.hz.scan || 0).toFixed(1)}Hz`;
+    document.getElementById('visHz').textContent = `CAM ${(pkt.hz.vision || 0).toFixed(1)}Hz`;
+    document.getElementById('hzDetail').textContent =
+      `VEL ${(pkt.hz.vel || 0).toFixed(0)}Hz | IMU ${(pkt.hz.imu || 0).toFixed(0)}Hz | MAP ${(pkt.hz.map || 0).toFixed(1)}Hz`;
+  }
+
+  if (pkt.logs && pkt.logs.length) {
+    document.getElementById('logBox').innerHTML = pkt.logs.slice(-4).map(l => `<div>${escapeHtml(l)}</div>`).join('');
+  }
+
+  if (pkt.ui_cmds) {
+    for (const c of pkt.ui_cmds) {
+      if (c === 'VIEW_2D') setView('2D');
+      else if (c === 'VIEW_3D') setView('3D');
+      else if (c === 'CLEAR_TRAIL') { cloudTrail = []; pathTrail = []; }
+    }
+  }
+
+  document.getElementById('hudX').textContent = pose.x.toFixed(3);
+  document.getElementById('hudY').textContent = pose.y.toFixed(3);
+  document.getElementById('hudYaw').textContent = (pose.yaw * 180 / Math.PI).toFixed(1);
+  document.getElementById('hudVel').textContent = `${(pose.vx||0).toFixed(2)} / ${(pose.vy||0).toFixed(2)}`;
+  document.getElementById('hudPts').textContent = liveScan.length;
+  document.getElementById('hudTrail').textContent = cloudTrail.length;
+  document.getElementById('valVel').textContent = `cmd ${(cmd.vx||0).toFixed(2)} | act ${(pose.vx||0).toFixed(2)} m/s`;
+  document.getElementById('valImu').textContent = `wz ${(imu.wz||0).toFixed(2)} rad/s | yaw ${(pose.yaw*180/Math.PI).toFixed(0)}°`;
+}
+
+function buildMapTexture(m) {
+  if (!mapOffscreen) mapOffscreen = document.createElement('canvas');
+  mapOffscreen.width = m.w; mapOffscreen.height = m.h;
+  const ctx = mapOffscreen.getContext('2d');
+  const img = ctx.createImageData(m.w, m.h);
+  const d = img.data, cells = m.cells;
+  for (let gy = 0; gy < m.h; gy++) {
+    for (let gx = 0; gx < m.w; gx++) {
+      const ch = cells[gy * m.w + gx];
+      const idx = ((m.h - 1 - gy) * m.w + gx) * 4;
+      if (ch === '#') { d[idx]=220; d[idx+1]=248; d[idx+2]=255; d[idx+3]=225; }
+      else if (ch === '.') { d[idx]=26; d[idx+1]=44; d[idx+2]=62; d[idx+3]=170; }
+      else { d[idx+3]=0; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+const slamCanvas = document.getElementById('slamCanvas');
+slamCanvas.addEventListener('mousedown', e => { dragging = true; lastMouse = { x: e.clientX, y: e.clientY }; });
+window.addEventListener('mouseup', () => dragging = false);
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastMouse.x, dy = e.clientY - lastMouse.y;
+  lastMouse = { x: e.clientX, y: e.clientY };
+  if (viewMode === '3D') {
+    cam3D.yaw -= dx * 0.008;
+    cam3D.pitch = Math.max(0.18, Math.min(1.48, cam3D.pitch + dy * 0.008));
+  } else {
+    followRobot = false; document.getElementById('btnFollow').classList.remove('active');
+    cam2D.ox += dx; cam2D.oy += dy;
+  }
+});
+slamCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (viewMode === '3D') cam3D.dist = Math.max(3.0, Math.min(24.0, cam3D.dist * (e.deltaY > 0 ? 1.09 : 0.92)));
+  else cam2D.scale = Math.max(24, Math.min(180, cam2D.scale * (e.deltaY > 0 ? 0.91 : 1.1)));
+}, { passive: false });
+
+function rangeColor(r, alpha = 1) {
+  const hue = 15 + Math.max(0, Math.min(1, r / 7.5)) * 215;
+  return `hsla(${hue}, 95%, 58%, ${alpha})`;
+}
+function resizeCanvas(c) {
+  const rect = c.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(10, Math.floor(rect.width * dpr)), h = Math.max(10, Math.floor(rect.height * dpr));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return { w, h };
+}
+
+function render2D(ctx, w, h) {
+  const s = cam2D.scale;
+  const cx = w * 0.5 + (followRobot ? -pose.x * s : cam2D.ox);
+  const cy = h * 0.5 + (followRobot ? pose.y * s : cam2D.oy);
+  const toScr = (wx, wy) => [cx + wx * s, cy - wy * s];
+
+  ctx.strokeStyle = 'rgba(46,72,98,0.35)'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let g = -12; g <= 12; g++) {
+    const [sx] = toScr(g, 0); ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+    const [, sy] = toScr(0, g); ctx.moveTo(0, sy); ctx.lineTo(w, sy);
+  }
+  ctx.stroke();
+
+  if (mapData && mapOffscreen) {
+    const [mx, myTop] = toScr(mapData.ox, mapData.oy + mapData.h * mapData.res);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(mapOffscreen, mx, myTop, mapData.w * mapData.res * s, mapData.h * mapData.res * s);
+  }
+
+  const now = performance.now();
+  for (let i = 0; i < cloudTrail.length; i++) {
+    const p = cloudTrail[i], age = (now - p[3]) / 14000;
+    if (age > 1) continue;
+    const [sx, sy] = toScr(p[0], p[1]);
+    ctx.fillStyle = `rgba(0,210,255,${(1 - age) * 0.45})`;
+    ctx.fillRect(sx - 1.2, sy - 1.2, 2.4, 2.4);
+  }
+
+  if (pathTrail.length > 1) {
+    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 2; ctx.beginPath();
+    for (let i = 0; i < pathTrail.length; i++) {
+      const [sx, sy] = toScr(pathTrail[i][0], pathTrail[i][1]);
+      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+  }
+
+  const [rx, ry] = toScr(pose.x, pose.y);
+  const cY = Math.cos(pose.yaw), sY = Math.sin(pose.yaw);
+  for (let i = 0; i < liveScan.length; i++) {
+    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
+    const [px, py] = toScr(pose.x + lx * cY - ly * sY, pose.y + lx * sY + ly * cY);
+    ctx.fillStyle = rangeColor(r, 0.95);
+    ctx.fillRect(px - 2, py - 2, 4, 4);
+  }
+
+  ctx.save(); ctx.translate(rx, ry); ctx.rotate(-pose.yaw);
+  const rw = 0.26 * s, rh = 0.22 * s;
+  ctx.fillStyle = 'rgba(16,26,38,0.92)'; ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 2;
+  ctx.fillRect(-rw/2, -rh/2, rw, rh); ctx.strokeRect(-rw/2, -rh/2, rw, rh);
+  ctx.beginPath(); ctx.arc(0, 0, Math.max(4, 0.045 * s), 0, Math.PI * 2); ctx.fillStyle = '#ffb300'; ctx.fill();
+  ctx.strokeStyle = '#ff5252'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(rw * 1.15, 0); ctx.stroke();
+  ctx.strokeStyle = '#00e676'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -rh * 1.15); ctx.stroke();
+  ctx.restore();
+}
+
+function render3D(ctx, w, h) {
+  const tx = followRobot ? pose.x : cam3D.tx, ty = followRobot ? pose.y : cam3D.ty;
+  const cyaw = cam3D.yaw, cpitch = cam3D.pitch, dist = cam3D.dist;
+  const camX = tx + dist * Math.cos(cpitch) * Math.cos(cyaw);
+  const camY = ty + dist * Math.cos(cpitch) * Math.sin(cyaw);
+  const camZ = dist * Math.sin(cpitch);
+
+  let fx = tx - camX, fy = ty - camY, fz = 0.1 - camZ;
+  const fl = Math.hypot(fx, fy, fz); fx /= fl; fy /= fl; fz /= fl;
+  let rx = fy, ry = -fx; const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl;
+  const ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx;
+  const fov = Math.min(w, h) * 0.92;
+
+  function proj(x, y, z) {
+    const dx = x - camX, dy = y - camY, dz = z - camZ;
+    const pz = dx * fx + dy * fy + dz * fz;
+    if (pz < 0.25) return null;
+    return [w * 0.5 + ((dx * rx + dy * ry) / pz) * fov, h * 0.5 - ((dx * ux + dy * uy + dz * uz) / pz) * fov, pz];
+  }
+  function line3D(x1, y1, z1, x2, y2, z2, col, lw = 1) {
+    const a = proj(x1, y1, z1), b = proj(x2, y2, z2);
+    if (!a || !b) return;
+    ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(42,68,94,0.42)'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let g = -6; g <= 6; g++) {
+    const a1 = proj(g,-6,0), b1 = proj(g,6,0); if (a1 && b1) { ctx.moveTo(a1[0],a1[1]); ctx.lineTo(b1[0],b1[1]); }
+    const a2 = proj(-6,g,0), b2 = proj(6,g,0); if (a2 && b2) { ctx.moveTo(a2[0],a2[1]); ctx.lineTo(b2[0],b2[1]); }
+  }
+  ctx.stroke();
+
+  if (mapData) {
+    const cells = mapData.cells;
+    for (let gy = 0; gy < mapData.h; gy++) {
+      for (let gx = 0; gx < mapData.w; gx++) {
+        if (cells[gy * mapData.w + gx] !== '#') continue;
+        const wx = mapData.ox + gx * mapData.res, wy = mapData.oy + gy * mapData.res;
+        const p0 = proj(wx, wy, 0.02), p1 = proj(wx, wy, 0.40);
+        if (p0 && p1) {
+          ctx.strokeStyle = 'rgba(0,210,255,0.34)'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+        }
+      }
+    }
+  }
+
+  line3D(0,0,0.01,0.6,0,0.01,'#ff5252',2); line3D(0,0,0.01,0,0.6,0.01,'#00e676',2); line3D(0,0,0.01,0,0,0.6,'#448aff',2);
+
+  const now = performance.now();
+  for (let i = 0; i < cloudTrail.length; i++) {
+    const p = cloudTrail[i], age = (now - p[3]) / 12000;
+    if (age > 1) continue;
+    const scr = proj(p[0], p[1], 0.14 + (1 - age) * 0.08);
+    if (!scr) continue;
+    ctx.fillStyle = `rgba(0,229,255,${(1 - age) * 0.45})`;
+    ctx.fillRect(scr[0] - 1.2, scr[1] - 1.2, 2.4, 2.4);
+  }
+
+  if (pathTrail.length > 1) {
+    ctx.strokeStyle = '#00e676'; ctx.lineWidth = 2; ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < pathTrail.length; i++) {
+      const p = proj(pathTrail[i][0], pathTrail[i][1], 0.03);
+      if (!p) continue;
+      if (!started) { ctx.moveTo(p[0], p[1]); started = true; } else ctx.lineTo(p[0], p[1]);
+    }
+    ctx.stroke();
+  }
+
+  const cY = Math.cos(pose.yaw), sY = Math.sin(pose.yaw);
+  const layers = [0.08, 0.22, 0.36];
+  for (let i = 0; i < liveScan.length; i++) {
+    const lx = liveScan[i][0], ly = liveScan[i][1], r = liveScan[i][2];
+    const wx = pose.x + lx * cY - ly * sY, wy = pose.y + lx * sY + ly * cY;
+    if (i % 5 === 0) line3D(pose.x, pose.y, 0.16, wx, wy, 0.16, 'rgba(0,229,255,0.08)', 1);
+    for (let k = 0; k < layers.length; k++) {
+      const sp = proj(wx, wy, layers[k]);
+      if (!sp) continue;
+      const sz = Math.max(2, Math.min(4.8, 22 / sp[2]));
+      ctx.fillStyle = rangeColor(r, k === 1 ? 0.95 : 0.65);
+      ctx.fillRect(sp[0] - sz * 0.5, sp[1] - sz * 0.5, sz, sz);
+    }
+  }
+
+  const hw = 0.14, hl = 0.17, hz0 = 0.04, hz1 = 0.17;
+  const corners = [[-hl,-hw],[hl,-hw],[hl,hw],[-hl,hw]].map(([x,y]) => [pose.x + x*cY - y*sY, pose.y + x*sY + y*cY]);
+  for (let i = 0; i < 4; i++) {
+    const n = (i + 1) % 4;
+    line3D(corners[i][0], corners[i][1], hz0, corners[n][0], corners[n][1], hz0, '#00e5ff', 2);
+    line3D(corners[i][0], corners[i][1], hz1, corners[n][0], corners[n][1], hz1, '#00e5ff', 2);
+    line3D(corners[i][0], corners[i][1], hz0, corners[i][0], corners[i][1], hz1, '#00e5ff', 1.6);
+  }
+  line3D(pose.x, pose.y, hz1, pose.x + 0.45*cY, pose.y + 0.45*sY, hz1, '#ff5252', 2.5);
+  line3D(pose.x, pose.y, hz1, pose.x - 0.35*sY, pose.y + 0.35*cY, hz1, '#00e676', 2.5);
+  line3D(pose.x, pose.y, hz1, pose.x, pose.y, hz1 + 0.35, '#448aff', 2.5);
+}
+
+function drawPlot(id, seriesList, yMin, yMax) {
+  const c = document.getElementById(id);
+  const { w, h } = resizeCanvas(c);
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  const zeroY = h - ((0 - yMin) / (yMax - yMin)) * (h - 22) - 4;
+  ctx.strokeStyle = 'rgba(110,133,156,0.25)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, zeroY); ctx.lineTo(w, zeroY); ctx.stroke();
+  for (const s of seriesList) {
+    ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 1.8; ctx.setLineDash(s.dash || []);
+    ctx.beginPath();
+    for (let i = 0; i < s.data.length; i++) {
+      const x = (i / (s.data.length - 1)) * w;
+      const v = Math.max(yMin, Math.min(yMax, s.data[i]));
+      const y = h - ((v - yMin) / (yMax - yMin)) * (h - 22) - 4;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+}
+
+function loop() {
+  const { w, h } = resizeCanvas(slamCanvas);
+  const ctx = slamCanvas.getContext('2d');
+  ctx.fillStyle = '#090d12'; ctx.fillRect(0, 0, w, h);
+  if (viewMode === '3D') render3D(ctx, w, h); else render2D(ctx, w, h);
+  drawPlot('plotVel', [
+    { data: histCmdV, color: '#00e5ff', dash: [4,3], width: 1.5 },
+    { data: histActV, color: '#00e676', width: 2.0 },
+  ], -0.8, 0.8);
+  drawPlot('plotImu', [
+    { data: histCmdW, color: '#b388ff', dash: [4,3], width: 1.4 },
+    { data: histImuW, color: '#ffb300', width: 2.0 },
+  ], -2.5, 2.5);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

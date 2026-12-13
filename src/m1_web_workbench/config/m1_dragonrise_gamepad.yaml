@@ -1,0 +1,39 @@
+# DragonRise Controller (0079:181c) mapping verified from factory yahboom_joy_M1.py
+m1_joy_teleop:
+  ros__parameters:
+    # Safety mode: false = press START/R2(btn 9) to toggle unlock (familiar Yahboom behavior)
+    #              true  = hold btn_deadman to move, release = instant stop
+    require_deadman: false
+    watchdog_timeout: 0.45
+
+    # Verified DragonRise axes for Rosmaster M1 Mecanum omni-drive
+    axis_vx: 1              # Left stick up/down (forward/backward)
+    axis_vy: 0              # Left stick left/right (mecanum lateral strafe)
+    axis_wz: 2              # Right stick left/right (yaw rotation)
+    axis_gimbal_s1: 6       # D-Pad left/right (pan 0~180)
+    axis_gimbal_s2: 7       # D-Pad up/down (tilt 0~100)
+    deadzone: 0.14
+
+    # Verified DragonRise buttons
+    btn_toggle_lock: 9      # Toggle drive unlock (factory Joy_active toggle)
+    btn_deadman: 7          # R1 (hold when require_deadman=true; also gimbal reset on tap)
+    btn_gear_cycle: 6       # L1 (cycle 3 SLAM-safe speed gears)
+    btn_gear_alt: 13        # L3 stick click (also cycles speed gears)
+    btn_beep: 11            # START -> Buzzer pulse
+    btn_view_2d: 0          # A -> 2D SLAM Grid view
+    btn_view_3d: 1          # B -> 3D PointCloud view
+    btn_clear_trail: 3      # X -> Clear accumulated point cloud & trajectory
+    btn_cycle_vision: 4     # Y -> Cycle HP60C Depth Heatmap / ORB / Split view
+
+    # 3 SLAM-safe speed gears (Gear 1 = precision SLAM mapping)
+    linear_gears: [0.22, 0.38, 0.58]     # m/s
+    angular_gears: [0.85, 1.40, 2.20]    # rad/s
+
+    # Smooth ramping prevents mecanum wheel slip during SLAM
+    max_linear_accel: 0.85               # m/s^2
+    max_angular_accel: 2.60              # rad/s^2
+    control_rate_hz: 30.0
+
+    # Gimbal initial angles (matches servo_init.bash)
+    init_servo_s1: 90
+    init_servo_s2: 30
