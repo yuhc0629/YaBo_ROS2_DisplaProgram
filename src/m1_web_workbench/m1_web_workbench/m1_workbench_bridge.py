@@ -131,6 +131,16 @@ class M1WorkbenchBridgeNode(Node):
         self.latest_vision_meta = {
             'mode': 'BPU_TURBO', 'bpu_ms': 0.0, 'fps': 0.0, 'nearest_m': None, 'targets': [],
         }
+        self.cycle_status = {
+            'state': 'READY', 'locked': False,
+            'target_cm': 0.0, 'actual_cm': 0.0,
+            'cmd_vx': 0.0, 'vel_vx': 0.0,
+            'hold_rem_s': 0.0, 'fist_progress': 0.0,
+            'gesture': 'NONE', 'handedness': 'NONE', 'is_right_fist': False, 'gest_conf': 0.0,
+            'cycles': 0, 'peak_cm': 0.0, 'last_error_cm': 0.0, 'trigger_pulse': 0.0,
+        }
+        self.scan_ver = 0
+        self.sent_scan_ver = -1
         self.latest_map = None
         self.map_ver = 0
         self.sent_map_ver = -1
@@ -157,6 +167,7 @@ class M1WorkbenchBridgeNode(Node):
         self.create_subscription(ServoControl, '/Servo', self.servo_cb, 10)
         self.create_subscription(String, '/workbench/detections', self.det_cb, 5)
         self.create_subscription(String, '/workbench/teleop_status', self.teleop_cb, 10)
+        self.create_subscription(String, '/workbench/cycle_status', self.cycle_cb, 20)
         self.create_subscription(String, '/workbench/command', self.wb_cmd_cb, 10)
 
         self.pub_wb_cmd = self.create_publisher(String, '/workbench/command', 10)
@@ -171,7 +182,7 @@ class M1WorkbenchBridgeNode(Node):
         self.ws = WorkbenchWebServer(web_dir=web_dir, port=port, on_message=self.on_ws_msg)
         self.ws.start()
 
-        self.create_timer(1.0 / 10.0, self.broadcast)
+        self.create_timer(1.0 / 20.0, self.broadcast)
         self.get_logger().info(f'M1 Workbench serving on http://0.0.0.0:{port} (slam_active={self.slam_active})')
 
     def _log(self, lvl, txt):
@@ -403,6 +414,7 @@ class M1WorkbenchBridgeNode(Node):
 
         cluster_objs.sort(key=lambda c: (0 if c['dynamic'] else 1, c['dist']))
         self.latest_scan = pts_ui
+        self.scan_ver += 1
         self.lidar_summary = {
             'front': round(front_min, 2),
             'left': round(left_min, 2),
@@ -481,6 +493,12 @@ class M1WorkbenchBridgeNode(Node):
                 self.gimbal_s1 = int(self.teleop['gimbal_s1'])
             if 'gimbal_s2' in self.teleop:
                 self.gimbal_s2 = int(self.teleop['gimbal_s2'])
+        except Exception:
+            pass
+
+    def cycle_cb(self, msg: String):
+        try:
+            self.cycle_status = json.loads(msg.data)
         except Exception:
             pass
 
@@ -568,12 +586,15 @@ class M1WorkbenchBridgeNode(Node):
             'imu': self.imu,
             'voltage': self.voltage,
             'teleop': self.teleop,
+            'cycle': self.cycle_status,
             'hz': {k: v.hz() for k, v in self.rates.items()},
-            'scan': self.latest_scan,
             'lidar': self.lidar_summary,
             'vision': self._fuse_vision_with_lidar(),
             'logs': list(self.logs),
         }
+        if self.scan_ver != self.sent_scan_ver:
+            payload['scan'] = self.latest_scan
+            self.sent_scan_ver = self.scan_ver
         if self.slam_active and self.latest_map is not None and self.map_ver != self.sent_map_ver:
             payload['map'] = self.latest_map
             self.sent_map_ver = self.map_ver

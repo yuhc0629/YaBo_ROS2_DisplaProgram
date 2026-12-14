@@ -29,7 +29,21 @@ try:
 except Exception:
     _hobot_dnn = None
 
+try:
+    import mediapipe as _mp
+except Exception:
+    _mp = None
+
 cv2.setNumThreads(1)
+
+HAND_CONNECTIONS = (
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (5, 9), (9, 10), (10, 11), (11, 12),
+    (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20),
+    (0, 17),
+)
 
 COCO_NAMES = (
     'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat',
@@ -169,6 +183,8 @@ class HP60CVisionNode(Node):
         self.declare_parameter('mjpeg_port', 8089)
         self.declare_parameter('conf_threshold', 0.36)
         self.declare_parameter('jpeg_quality', 68)
+        self.declare_parameter('enable_gesture', True)
+        self.declare_parameter('gesture_interval_sec', 0.04)
 
         rgb_topic = str(self.get_parameter('rgb_topic').value)
         depth_topic = str(self.get_parameter('depth_topic').value)
@@ -179,6 +195,8 @@ class HP60CVisionNode(Node):
         self.conf_thresh = float(self.get_parameter('conf_threshold').value)
         self.logit_thresh = math.log(self.conf_thresh / max(1e-4, 1.0 - self.conf_thresh))
         self.jpeg_quality = int(self.get_parameter('jpeg_quality').value)
+        self.enable_gesture = bool(self.get_parameter('enable_gesture').value)
+        self.gesture_interval_sec = float(self.get_parameter('gesture_interval_sec').value)
 
         self.fx = 587.521
         self.fy = 587.645
@@ -219,8 +237,10 @@ class HP60CVisionNode(Node):
         self.sub_depth = self.create_subscription(Image, depth_topic, self.depth_cb, qos)
         self.sub_info = self.create_subscription(CameraInfo, info_topic, self.info_cb, qos)
         self.sub_cmd = self.create_subscription(String, '/workbench/command', self.cmd_cb, 10)
+        self.sub_cycle = self.create_subscription(String, '/workbench/cycle_status', self.cycle_cb, 10)
         self.pub_comp = self.create_publisher(CompressedImage, '/workbench/vision/compressed', 2)
         self.pub_det = self.create_publisher(String, '/workbench/detections', 5)
+        self.pub_gesture = self.create_publisher(String, '/workbench/gesture', 10)
 
         self.modes = ['BPU_TURBO', 'BPU_SEG_3D', 'SPLIT_FUSION', 'DEPTH_HEATMAP', 'ORB_FEATURES']
         if self.det_bpu is None and self.seg_bpu is None:
@@ -237,6 +257,24 @@ class HP60CVisionNode(Node):
         self.rgb_seq = 0
         self.depth_seq = 0
 
+        self.hand_lock = threading.Lock()
+        self.latest_hand = {
+            'ts': 0.0,
+            'hands': [],
+            'is_right_fist': False,
+            'handedness': 'NONE',
+            'gesture': 'NONE',
+            'conf': 0.0,
+        }
+        self.cycle_state = {
+            'state': 'READY',
+            'locked': False,
+            'pos_cm': 0.0,
+            'target_cm': 0.0,
+            'hold_rem_s': 0.0,
+            'fist_progress': 0.0,
+        }
+
         self.orb = cv2.ORB_create(nfeatures=200)
         self.fps = 0.0
         self.last_pub_ts = time.monotonic()
@@ -244,6 +282,13 @@ class HP60CVisionNode(Node):
 
         self.worker_thread = threading.Thread(target=self._vision_worker, daemon=True)
         self.worker_thread.start()
+        if self.enable_gesture and _mp is not None:
+            self.hand_thread = threading.Thread(target=self._hand_worker, daemon=True)
+            self.hand_thread.start()
+            self.get_logger().info('Async MediaPipe Right-Fist worker enabled (CPU decoupled)')
+        else:
+            self.hand_thread = None
+            self.get_logger().warn('Right-Fist gesture worker disabled or mediapipe unavailable')
         self.get_logger().info(f'HP60CVisionNode ready | mode={self.modes[self.mode_idx]}')
 
     def destroy_node(self):
@@ -274,6 +319,21 @@ class HP60CVisionNode(Node):
             if target in self.modes:
                 self.mode_idx = self.modes.index(target)
                 self.get_logger().info(f'HP60C vision mode -> {target}')
+
+    def cycle_cb(self, msg: String):
+        try:
+            st = json.loads(msg.data)
+            with self.hand_lock:
+                self.cycle_state = {
+                    'state': str(st.get('state', 'READY')),
+                    'locked': bool(st.get('locked', False)),
+                    'pos_cm': float(st.get('actual_cm', 0.0)),
+                    'target_cm': float(st.get('target_cm', 0.0)),
+                    'hold_rem_s': float(st.get('hold_rem_s', 0.0)),
+                    'fist_progress': float(st.get('fist_progress', 0.0)),
+                }
+        except Exception:
+            pass
 
     def rgb_cb(self, msg: Image):
         arr = np.frombuffer(msg.data, dtype=np.uint8)
@@ -572,6 +632,230 @@ class HP60CVisionNode(Node):
         }
         self.pub_det.publish(String(data=json.dumps(payload)))
 
+    @staticmethod
+    def _dist(a, b) -> float:
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    @classmethod
+    def _classify_hand(cls, pts: list):
+        wrist = pts[0]
+        palm_ref = cls._dist(pts[9], wrist)
+        if palm_ref < 14.0:
+            return 'TOO_FAR', False, 0
+
+        curled_cnt = 0
+        ext_cnt = 0
+        for mcp, pip, tip in ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20)):
+            d_tip_w = cls._dist(pts[tip], wrist)
+            d_pip_w = cls._dist(pts[pip], wrist)
+            d_tip_m = cls._dist(pts[tip], pts[mcp])
+            if d_tip_w < d_pip_w * 1.12 or d_tip_m < palm_ref * 0.78:
+                curled_cnt += 1
+            elif d_tip_w > d_pip_w * 1.22 and d_tip_m > palm_ref * 0.88:
+                ext_cnt += 1
+
+        d_t_mid = cls._dist(pts[4], pts[9])
+        thumb_near = min(
+            d_t_mid,
+            cls._dist(pts[4], pts[6]),
+            cls._dist(pts[4], pts[5]),
+            cls._dist(pts[4], pts[13]),
+        )
+        thumb_tucked = (thumb_near < palm_ref * 0.90) and (d_t_mid < palm_ref * 1.12)
+
+        if curled_cnt == 4 and thumb_tucked:
+            return 'FIST', True, curled_cnt
+        if curled_cnt == 4 and not thumb_tucked:
+            return 'THUMB', False, curled_cnt
+        if ext_cnt >= 4:
+            return 'OPEN', False, curled_cnt
+        return f'CURL:{curled_cnt}/4', False, curled_cnt
+
+    def _hand_worker(self):
+        hands = _mp.solutions.hands.Hands(
+            static_image_mode=False,
+            max_num_hands=2,
+            model_complexity=0,
+            min_detection_confidence=0.52,
+            min_tracking_confidence=0.52,
+        )
+        last_rgb_seq = -1
+        try:
+            while self.running and rclpy.ok():
+                with self.hand_lock:
+                    locked = bool(self.cycle_state.get('locked', False))
+                if locked:
+                    payload = {
+                        'ts': round(time.monotonic(), 3),
+                        'locked': True,
+                        'hands_count': 0,
+                        'is_right_fist': False,
+                        'handedness': 'LOCKED',
+                        'gesture': 'LOCKED',
+                        'conf': 0.0,
+                    }
+                    self.pub_gesture.publish(String(data=json.dumps(payload)))
+                    time.sleep(0.10)
+                    continue
+
+                rgb_copy = None
+                with self.frame_lock:
+                    if self.latest_rgb is not None and self.rgb_seq != last_rgb_seq:
+                        last_rgb_seq = self.rgb_seq
+                        rgb_copy = self.latest_rgb.copy()
+
+                if rgb_copy is None:
+                    time.sleep(0.05)
+                    continue
+
+                h, w = rgb_copy.shape[:2]
+                if w == 640 and h == 480:
+                    rgb_small = rgb_copy[::2, ::2, ::-1]
+                else:
+                    rgb_small = cv2.resize(rgb_copy[:, :, ::-1], (320, 240))
+                flipped = cv2.flip(rgb_small, 1)
+                res = hands.process(flipped)
+
+                detected = []
+                any_right_fist = False
+                best_handed = 'NONE'
+                best_gest = 'NONE'
+                best_conf = 0.0
+
+                if res.multi_hand_landmarks and res.multi_handedness:
+                    for h_lms, h_cls in zip(res.multi_hand_landmarks, res.multi_handedness):
+                        cls0 = h_cls.classification[0]
+                        handed = str(cls0.label)
+                        score = float(cls0.score)
+                        pts = [
+                            (int(round((1.0 - lm.x) * w)), int(round(lm.y * h)))
+                            for lm in h_lms.landmark
+                        ]
+                        gest, is_fist, curled_cnt = self._classify_hand(pts)
+                        is_right_fist = (handed == 'Right' and score >= 0.52 and is_fist)
+                        if is_right_fist:
+                            any_right_fist = True
+                        xs = [p[0] for p in pts]
+                        ys = [p[1] for p in pts]
+                        bbox = [max(0, min(xs) - 8), max(0, min(ys) - 8), min(w - 1, max(xs) + 8), min(h - 1, max(ys) + 8)]
+                        detected.append({
+                            'handed': handed,
+                            'score': round(score, 2),
+                            'gesture': gest,
+                            'is_fist': is_fist,
+                            'is_right_fist': is_right_fist,
+                            'curled': curled_cnt,
+                            'pts': pts,
+                            'bbox': bbox,
+                        })
+                        if is_right_fist or best_handed == 'NONE' or (handed == 'Right' and best_handed != 'Right'):
+                            best_handed = handed
+                            best_gest = gest
+                            best_conf = round(score, 2)
+
+                now = time.monotonic()
+                with self.hand_lock:
+                    self.latest_hand = {
+                        'ts': now,
+                        'hands': detected,
+                        'is_right_fist': any_right_fist,
+                        'handedness': best_handed,
+                        'gesture': best_gest,
+                        'conf': best_conf,
+                    }
+
+                payload = {
+                    'ts': round(now, 3),
+                    'locked': False,
+                    'hands_count': len(detected),
+                    'is_right_fist': any_right_fist,
+                    'handedness': best_handed,
+                    'gesture': best_gest,
+                    'conf': best_conf,
+                }
+                self.pub_gesture.publish(String(data=json.dumps(payload)))
+                if self.gesture_interval_sec > 0.0:
+                    time.sleep(self.gesture_interval_sec)
+        finally:
+            try:
+                hands.close()
+            except Exception:
+                pass
+
+    def _overlay_hand_hud(self, canvas: np.ndarray):
+        ch, cw = canvas.shape[:2]
+        with self.hand_lock:
+            cyc = dict(self.cycle_state)
+            hand = dict(self.latest_hand)
+
+        state = cyc.get('state', 'READY')
+        locked = bool(cyc.get('locked', False))
+        pos_cm = float(cyc.get('pos_cm', 0.0))
+        hold_rem = float(cyc.get('hold_rem_s', 0.0))
+        prog = float(cyc.get('fist_progress', 0.0))
+
+        # Draw 21 hand landmarks when fresh and unlocked
+        if (not locked) and (time.monotonic() - hand.get('ts', 0.0)) < 0.85:
+            for hd in hand.get('hands', []):
+                pts = hd['pts']
+                if hd['is_right_fist']:
+                    col = (118, 230, 0)     # bright green
+                    lbl = f"RIGHT FIST {int(hd['score'] * 100)}%"
+                elif hd['handed'] == 'Right':
+                    col = (255, 229, 0)     # electric cyan
+                    lbl = f"RIGHT: {hd['gesture']}"
+                else:
+                    col = (40, 179, 255)    # amber warning
+                    lbl = f"LEFT ({hd['gesture']}) -> USE RIGHT"
+
+                for a, b in HAND_CONNECTIONS:
+                    cv2.line(canvas, pts[a], pts[b], col, 2, cv2.LINE_AA)
+                for px, py in pts:
+                    cv2.circle(canvas, (px, py), 3, (255, 255, 255), -1, cv2.LINE_AA)
+                    cv2.circle(canvas, (px, py), 2, col, -1, cv2.LINE_AA)
+
+                x1, y1, x2, y2 = hd['bbox']
+                self._draw_corner_box(canvas, x1, y1, x2, y2, col, 2)
+                (tw, th), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+                ly1 = max(26, y1 - th - 8)
+                cv2.rectangle(canvas, (x1, ly1), (min(cw - 2, x1 + tw + 10), ly1 + th + 6), (10, 14, 20), -1)
+                cv2.rectangle(canvas, (x1, ly1), (min(cw - 2, x1 + tw + 10), ly1 + th + 6), col, 1)
+                cv2.putText(canvas, lbl, (x1 + 5, ly1 + th + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+
+        # Cycle / Trigger status pill in bottom-left of video
+        if locked:
+            if state == 'HOLD_3S':
+                badge = f"HOLD +5.0cm | {hold_rem:.1f}s | GESTURE LOCKED"
+                bcol = (40, 179, 255)
+            elif state == 'FWD_5CM':
+                badge = f"FWD -> +5.0cm ({pos_cm:+.1f}cm) | GESTURE LOCKED"
+                bcol = (255, 229, 0)
+            elif state in ('RETURN_0', 'SETTLING'):
+                badge = f"RETURN -> 0.0cm ({pos_cm:+.1f}cm) | LOCKED"
+                bcol = (87, 61, 255)
+            else:
+                badge = f"{state} ({pos_cm:+.1f}cm) | LOCKED"
+                bcol = (40, 179, 255)
+        elif state == 'COOLDOWN':
+            badge = f"AT ORIGIN {pos_cm:+.1f}cm | RELEASE HAND TO RE-ARM"
+            bcol = (40, 179, 255)
+        elif prog > 0.02:
+            badge = f"RIGHT FIST HOLD {int(prog * 100)}% -> ARMING 5cm..."
+            bcol = (118, 230, 0)
+        else:
+            badge = "ORIGIN 0.0cm READY | SHOW RIGHT FIST (+5cm / 3s / RET)"
+            bcol = (118, 230, 0)
+
+        (tw, th), _ = cv2.getTextSize(badge, cv2.FONT_HERSHEY_SIMPLEX, 0.43, 1)
+        by1 = ch - th - 14
+        cv2.rectangle(canvas, (6, by1), (min(cw - 6, 16 + tw), ch - 4), (10, 14, 20), -1)
+        cv2.rectangle(canvas, (6, by1), (min(cw - 6, 16 + tw), ch - 4), bcol, 1)
+        cv2.putText(canvas, badge, (11, ch - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.43, bcol, 1, cv2.LINE_AA)
+
+        if (not locked) and prog > 0.02:
+            bw = int((min(cw - 14, 16 + tw) - 8) * max(0.0, min(1.0, prog)))
+            cv2.rectangle(canvas, (8, ch - 6), (8 + bw, ch - 4), (118, 230, 0), -1)
+
     def _vision_worker(self):
         last_rgb_seq = -1
         last_depth_seq = -1
@@ -614,12 +898,14 @@ class HP60CVisionNode(Node):
             nearest_str = f'{min(dists):.2f}m' if dists else '--'
 
             if mode in ('BPU_TURBO', 'BPU_SEG_3D') and rgb is not None:
-                vis = rgb
+                vis = rgb.copy()
                 self._overlay_detections(vis, dets, draw_contours=(mode == 'BPU_SEG_3D'))
+                self._overlay_hand_hud(vis)
                 extra = f'BPU:{bpu_ms:.1f}ms | OBJ:{len(dets)} | NEAR:{nearest_str}'
             elif mode == 'SPLIT_FUSION' and rgb is not None and depth is not None:
-                left = rgb
+                left = rgb.copy()
                 self._overlay_detections(left, dets, draw_contours=True)
+                self._overlay_hand_hud(left)
                 right, dist_c = self._render_depth(depth)
                 self._overlay_detections(right, dets, draw_contours=False)
                 vis = np.hstack([cv2.resize(left, (320, 240)), cv2.resize(right, (320, 240))])
@@ -627,9 +913,11 @@ class HP60CVisionNode(Node):
             elif mode == 'DEPTH_HEATMAP' and depth is not None:
                 vis, dist_c = self._render_depth(depth)
                 self._overlay_detections(vis, dets, draw_contours=False)
+                self._overlay_hand_hud(vis)
                 extra = f'CENTER:{dist_c:.2f}m | OBJ:{len(dets)}'
             elif mode == 'ORB_FEATURES' and rgb is not None:
                 vis, nkp = self._render_orb(rgb)
+                self._overlay_hand_hud(vis)
                 extra = f'ORB_KPS:{nkp} (VSLAM FRONT-END)'
             elif depth is not None:
                 vis, dist_c = self._render_depth(depth)

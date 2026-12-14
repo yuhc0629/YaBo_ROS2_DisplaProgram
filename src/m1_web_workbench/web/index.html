@@ -114,14 +114,15 @@
       <button class="btn" onclick="clearTrail()">[X] RE-BG</button>
       <button class="btn" onclick="cycleVision()">[Y] VISION</button>
       <button id="btnPatrol" class="btn" onclick="togglePatrol()">PATROL</button>
-      <button id="btnTele" class="btn" onclick="toggleTeleMode()">PLOT: CORRIDOR</button>
+      <button id="btnTele" class="btn active" onclick="toggleTeleMode()">PLOT: CYCLE</button>
+      <button id="btnAbort" class="btn" style="border-color:rgba(255,61,87,0.55);color:#ff6e7f;" onclick="abortCycle()">STOP</button>
     </div>
 
     <div class="pills">
       <div id="pillVolt" class="pill ok">BAT --.-V</div>
       <div id="pillArm" class="pill danger">DRIVE: LOCKED</div>
+      <div id="pillFsm" class="pill ok">FIST: READY</div>
       <div id="pillBpu" class="pill cyan">BPU --ms</div>
-      <div id="pillNear" class="pill ok">CORR --m</div>
       <div id="pillHz" class="pill">SCAN --Hz</div>
     </div>
   </div>
@@ -168,24 +169,24 @@
 
       <div class="panel">
         <div class="panel-head">
-          <span><span class="tag">TELEMETRY //</span> <span id="teleHeadLbl">Corridor Radar &amp; BPU Compute</span></span>
+          <span><span class="tag">TELEMETRY //</span> <span id="teleHeadLbl">Right-Fist 5cm Closed-Loop FSM</span></span>
           <span id="hzDetail">CAM --Hz | SCAN --Hz | MAP --Hz</span>
         </div>
         <div class="panel-body">
           <div class="tele-grid">
             <div class="plot-box">
-              <div class="plot-title" id="titleP1">CORRIDOR RANGE · <span style="color:#00e5ff;">━ LiDAR Front(m)</span> &nbsp;<span style="color:#00e676;">--- BPU Target(m)</span></div>
-              <div class="plot-val" id="valP1">-- m</div>
+              <div class="plot-title" id="titleP1">POSITION CLOSED-LOOP · <span style="color:#00e676;">━ Actual(cm)</span> &nbsp;<span style="color:#00e5ff;">--- Target(cm)</span></div>
+              <div class="plot-val" id="valP1">0.0 / 0.0 cm</div>
               <canvas id="plot1"></canvas>
             </div>
             <div class="plot-box">
-              <div class="plot-title" id="titleP2">COMPUTE &amp; DYNAMICS · <span style="color:#b388ff;">━ BPU ms</span> &nbsp;<span style="color:#ffb300;">--- Dyn Rays</span></div>
-              <div class="plot-val" id="valP2">-- ms</div>
+              <div class="plot-title" id="titleP2">VELOCITY &amp; TRIGGER · <span style="color:#ffb300;">━ Vel Vx</span> &nbsp;<span style="color:#b388ff;">--- Cmd Vx</span> &nbsp;<span style="color:#00e676;">▏Pulse</span></div>
+              <div class="plot-val" id="valP2">0.00 m/s</div>
               <canvas id="plot2"></canvas>
             </div>
             <div class="summary-box">
-              <div class="targets-line" id="targetLine">CORRIDOR TARGETS: scanning...</div>
-              <div id="logLine">[INIT] Waiting for sensor fusion stream...</div>
+              <div class="targets-line" id="targetLine">[READY] 等待右手握拳触发 (+5cm → 3s → 回原点)</div>
+              <div id="logLine">[INIT] Single-cycle lockout armed at 0.0cm origin...</div>
             </div>
           </div>
         </div>
@@ -203,7 +204,7 @@
 let viewMode = '3D';
 let followRobot = true;
 let autoOrbit = true;
-let teleMode = 'CORRIDOR'; // 'CORRIDOR' | 'PID'
+let teleMode = 'CYCLE'; // 'CYCLE' | 'CORRIDOR' | 'PID'
 let lastInteractTs = 0;
 
 let cam3D = { yaw: -0.45, pitch: 0.62, dist: 6.2, tx: 0, ty: 0 };
@@ -216,6 +217,12 @@ let imu = { wz: 0, az: 9.81 };
 let liveScan = [];
 let lidarInfo = { front: 9.9, left: 9.9, right: 9.9, min_dist: 9.9, dyn_rays: 0, dyn_nearest: null, clusters: [] };
 let visionMeta = { mode: 'BPU_TURBO', bpu_ms: 0, fps: 0, nearest_m: null, gimbal_s1: 90, gimbal_s2: 30, targets: [] };
+let cycleInfo = {
+  state: 'READY', locked: false, target_cm: 0, actual_cm: 0,
+  cmd_vx: 0, vel_vx: 0, hold_rem_s: 0, fist_progress: 0,
+  gesture: 'NONE', handedness: 'NONE', is_right_fist: false, gest_conf: 0,
+  cycles: 0, peak_cm: 0, last_error_cm: 0, trigger_pulse: 0,
+};
 let cloudTrail = [];
 let pathTrail = [];
 let mapData = null;
@@ -224,7 +231,12 @@ let wallPts3D = [];
 let mjpegPort = 8089;
 let mjpegStarted = false;
 
-const MAX_PLOT = 140;
+const MAX_PLOT = 160;
+const histTargetCm = new Array(MAX_PLOT).fill(0.0);
+const histActualCm = new Array(MAX_PLOT).fill(0.0);
+const histCycCmdVx = new Array(MAX_PLOT).fill(0.0);
+const histCycVelVx = new Array(MAX_PLOT).fill(0.0);
+const histTrigPulse = new Array(MAX_PLOT).fill(0.0);
 const histLidarDist = new Array(MAX_PLOT).fill(4.0);
 const histCamDist = new Array(MAX_PLOT).fill(4.0);
 const histBpuMs = new Array(MAX_PLOT).fill(0);
@@ -285,15 +297,21 @@ function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', n
 function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
 function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
 function toggleSlam() { sendWS({ type: 'cmd', name: 'TOGGLE_SLAM' }); }
+function abortCycle() { sendWS({ type: 'cmd', name: 'ABORT_CYCLE' }); }
 function toggleTeleMode() {
-  teleMode = (teleMode === 'CORRIDOR') ? 'PID' : 'CORRIDOR';
+  const order = ['CYCLE', 'CORRIDOR', 'PID'];
+  teleMode = order[(order.indexOf(teleMode) + 1) % order.length];
   updatePlotTitles();
 }
 
 function updatePlotTitles() {
   document.getElementById('btnTele').textContent = `PLOT: ${teleMode}`;
-  document.getElementById('btnTele').classList.toggle('active', teleMode === 'PID');
-  if (teleMode === 'CORRIDOR') {
+  document.getElementById('btnTele').classList.toggle('active', teleMode === 'CYCLE');
+  if (teleMode === 'CYCLE') {
+    document.getElementById('teleHeadLbl').textContent = 'Right-Fist 5cm Closed-Loop FSM';
+    document.getElementById('titleP1').innerHTML = 'POSITION CLOSED-LOOP · <span style="color:#00e676;">━ Actual(cm)</span> &nbsp;<span style="color:#00e5ff;">--- Target(cm)</span>';
+    document.getElementById('titleP2').innerHTML = 'VELOCITY &amp; TRIGGER · <span style="color:#ffb300;">━ Vel Vx</span> &nbsp;<span style="color:#b388ff;">--- Cmd Vx</span> &nbsp;<span style="color:#00e676;">▏Pulse</span>';
+  } else if (teleMode === 'CORRIDOR') {
     document.getElementById('teleHeadLbl').textContent = 'Corridor Radar & BPU Compute';
     document.getElementById('titleP1').innerHTML = 'CORRIDOR RANGE · <span style="color:#00e5ff;">━ LiDAR(m)</span> &nbsp;<span style="color:#00e676;">--- BPU 3D(m)</span>';
     document.getElementById('titleP2').innerHTML = 'COMPUTE &amp; DYNAMICS · <span style="color:#b388ff;">━ BPU ms</span> &nbsp;<span style="color:#ffb300;">--- Dyn Rays</span>';
@@ -318,6 +336,13 @@ function handlePacket(pkt) {
   if (pkt.imu) imu = pkt.imu;
   if (pkt.lidar) lidarInfo = pkt.lidar;
   if (pkt.vision) visionMeta = pkt.vision;
+  if (pkt.cycle) cycleInfo = pkt.cycle;
+
+  histTargetCm.push(Number(cycleInfo.target_cm || 0)); histTargetCm.shift();
+  histActualCm.push(Number(cycleInfo.actual_cm || 0)); histActualCm.shift();
+  histCycCmdVx.push(Number(cycleInfo.cmd_vx || cmd.vx || 0)); histCycCmdVx.shift();
+  histCycVelVx.push(Number(cycleInfo.vel_vx ?? pose.vx ?? 0)); histCycVelVx.shift();
+  histTrigPulse.push(Number(cycleInfo.trigger_pulse || 0)); histTrigPulse.shift();
 
   // Auto-switch telemetry if car is actively moving fast, else stay on user choice
   const lNear = lidarInfo.dyn_nearest !== null && lidarInfo.dyn_nearest !== undefined
@@ -384,14 +409,23 @@ function handlePacket(pkt) {
   const bpuMs = Number(visionMeta.bpu_ms || 0);
   document.getElementById('pillBpu').textContent = bpuMs > 0 ? `BPU ${bpuMs.toFixed(1)}ms` : 'BPU STANDBY';
 
-  const bestNear = Math.min(lNear, cNear);
-  const pn = document.getElementById('pillNear');
-  if (bestNear < 4.9) {
-    pn.textContent = `CORR ${bestNear.toFixed(2)}m`;
-    pn.className = bestNear < 0.85 ? 'pill danger' : (bestNear < 1.65 ? 'pill warn' : 'pill ok');
+  const pf = document.getElementById('pillFsm');
+  const cycSt = cycleInfo.state || 'READY';
+  if (cycSt === 'HOLD_3S') {
+    pf.textContent = `HOLD ${Number(cycleInfo.hold_rem_s || 0).toFixed(1)}s`;
+    pf.className = 'pill warn';
+  } else if (cycSt === 'FWD_5CM' || cycSt === 'RETURN_0' || cycSt === 'SETTLING' || cycSt === 'RETURN_TRIM') {
+    pf.textContent = `LOCK:${cycSt}`;
+    pf.className = 'pill danger';
+  } else if (cycSt === 'COOLDOWN') {
+    pf.textContent = 'RE-ARMING';
+    pf.className = 'pill warn';
+  } else if (cycleInfo.is_right_fist) {
+    pf.textContent = `FIST ${Math.round((cycleInfo.fist_progress || 0) * 100)}%`;
+    pf.className = 'pill cyan';
   } else {
-    pn.textContent = 'CORR CLEAR';
-    pn.className = 'pill ok';
+    pf.textContent = `FIST: READY`;
+    pf.className = 'pill ok';
   }
 
   const visModeMap = {
@@ -424,7 +458,13 @@ function handlePacket(pkt) {
   document.getElementById('hudY').textContent = pose.y.toFixed(2);
   document.getElementById('hudYaw').textContent = `${(pose.yaw * 180 / Math.PI).toFixed(0)}°`;
 
-  if (teleMode === 'CORRIDOR') {
+  if (teleMode === 'CYCLE') {
+    const tCm = Number(cycleInfo.target_cm || 0);
+    const aCm = Number(cycleInfo.actual_cm || 0);
+    const errCm = Number(cycleInfo.last_error_cm || 0);
+    document.getElementById('valP1').textContent = `act ${aCm >= 0 ? '+' : ''}${aCm.toFixed(1)} | tgt +${tCm.toFixed(1)} cm`;
+    document.getElementById('valP2').textContent = `cmd ${(cycleInfo.cmd_vx||0).toFixed(2)} | vel ${(cycleInfo.vel_vx||0).toFixed(2)} m/s`;
+  } else if (teleMode === 'CORRIDOR') {
     const ls = lidarInfo.dyn_nearest !== null && lidarInfo.dyn_nearest !== undefined
       ? `DYN ${lidarInfo.dyn_nearest.toFixed(2)}m` : `FWD ${(lidarInfo.front||0).toFixed(2)}m`;
     const cs = visionMeta.nearest_m !== null && visionMeta.nearest_m !== undefined
@@ -436,15 +476,43 @@ function handlePacket(pkt) {
     document.getElementById('valP2').textContent = `wz ${(imu.wz||0).toFixed(2)} rad/s`;
   }
 
-  if (targets.length) {
-    const chips = targets.slice(0, 4).map(t => {
-      const d = t.dist !== null ? `${t.dist.toFixed(2)}m` : `${Math.round((t.conf||0)*100)}%`;
-      return `${t.cls} ${d}${t.fused ? '[FUSED]' : ''}`;
-    }).join(' · ');
-    document.getElementById('targetLine').textContent = `CORRIDOR TARGETS (${targets.length}): ${chips}`;
+  const tl = document.getElementById('targetLine');
+  if (teleMode === 'CYCLE') {
+    const cnt = cycleInfo.cycles || 0;
+    const err = Number(cycleInfo.last_error_cm || 0);
+    const aCm = Number(cycleInfo.actual_cm || 0);
+    if (cycSt === 'FWD_5CM') {
+      tl.textContent = `[LOCKED · 前进 +5cm] 当前 ${aCm.toFixed(1)} / 5.0cm · 已屏蔽手势防连续触发`;
+      tl.style.color = '#00e5ff';
+    } else if (cycSt === 'HOLD_3S') {
+      tl.textContent = `[LOCKED · 原位停稳 3s] 当前 +${aCm.toFixed(1)}cm · 倒计时 ${Number(cycleInfo.hold_rem_s||0).toFixed(1)}s`;
+      tl.style.color = '#ffb300';
+    } else if (cycSt === 'RETURN_0' || cycSt === 'RETURN_TRIM' || cycSt === 'SETTLING') {
+      tl.textContent = `[LOCKED · 自动倒退回零] 当前 ${aCm.toFixed(1)} -> 0.0cm · 等待回原点解锁`;
+      tl.style.color = '#ff6e7f';
+    } else if (cycSt === 'COOLDOWN') {
+      tl.textContent = `[COOLDOWN · 已回原点] 本轮误差 ${err >= 0 ? '+' : ''}${err.toFixed(1)}cm · 松开拳头即解锁下轮 (#${cnt})`;
+      tl.style.color = '#ffb300';
+    } else if (cycleInfo.is_right_fist) {
+      tl.textContent = `[ARMING] 识别右手握拳 (${Math.round((cycleInfo.fist_progress||0)*100)}%) -> 即将前进 +5.0cm!`;
+      tl.style.color = '#00e676';
+    } else {
+      const hTxt = (cycleInfo.handedness && cycleInfo.handedness !== 'NONE')
+        ? `当前手部: ${cycleInfo.handedness} ${cycleInfo.gesture}` : '等待右手握拳触发 (+5cm → 3s → 回原点)';
+      tl.textContent = `[READY · 原点 0.0cm] ${hTxt} · 累计:${cnt}次 上次回零误差:${err >= 0 ? '+' : ''}${err.toFixed(1)}cm`;
+      tl.style.color = '#00e676';
+    }
   } else {
-    document.getElementById('targetLine').textContent =
-      `CORRIDOR TARGETS (0): waiting in FOV · LiDAR front ${(lidarInfo.front||0).toFixed(2)}m`;
+    tl.style.color = '#00e5ff';
+    if (targets.length) {
+      const chips = targets.slice(0, 4).map(t => {
+        const d = t.dist !== null ? `${t.dist.toFixed(2)}m` : `${Math.round((t.conf||0)*100)}%`;
+        return `${t.cls} ${d}${t.fused ? '[FUSED]' : ''}`;
+      }).join(' · ');
+      tl.textContent = `CORRIDOR TARGETS (${targets.length}): ${chips}`;
+    } else {
+      tl.textContent = `CORRIDOR TARGETS (0): waiting in FOV · LiDAR front ${(lidarInfo.front||0).toFixed(2)}m`;
+    }
   }
 
   if (pkt.logs && pkt.logs.length) {
@@ -722,21 +790,43 @@ function render3D(ctx, w, h) {
   line3D(pose.x, pose.y, hz1, pose.x, pose.y, hz1 + 0.35, '#448aff', 2.5);
 }
 
-function drawPlot(id, seriesList, yMin, yMax) {
+function drawPlot(id, seriesList, yMin, yMax, refLines) {
   const c = document.getElementById(id);
   const { w, h } = resizeCanvas(c);
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  const zeroY = h - ((0 - yMin) / (yMax - yMin)) * (h - 22) - 4;
-  ctx.strokeStyle = 'rgba(110,133,156,0.22)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(0, zeroY); ctx.lineTo(w, zeroY); ctx.stroke();
+  const yToPx = (val) => h - ((val - yMin) / (yMax - yMin)) * (h - 24) - 6;
+
+  const refs = refLines || [{ y: 0, color: 'rgba(110,133,156,0.22)', label: '' }];
+  for (const r of refs) {
+    const ry = yToPx(r.y);
+    ctx.strokeStyle = r.color; ctx.lineWidth = 1; ctx.setLineDash(r.dash || [3, 4]);
+    ctx.beginPath(); ctx.moveTo(0, ry); ctx.lineTo(w, ry); ctx.stroke();
+    ctx.setLineDash([]);
+    if (r.label) {
+      ctx.font = '9px Consolas, monospace'; ctx.fillStyle = r.color;
+      ctx.fillText(r.label, w - 34, Math.max(12, ry - 2));
+    }
+  }
+
   for (const s of seriesList) {
+    if (s.type === 'pulse') {
+      ctx.fillStyle = s.color;
+      for (let i = 0; i < s.data.length; i++) {
+        if (s.data[i] > 0.05) {
+          const x = (i / (s.data.length - 1)) * w;
+          const bh = Math.min(h - 18, Math.max(6, s.data[i] * (h - 22)));
+          ctx.fillRect(x - 1.5, h - 4 - bh, 3, bh);
+        }
+      }
+      continue;
+    }
     ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 1.8; ctx.setLineDash(s.dash || []);
     ctx.beginPath();
     for (let i = 0; i < s.data.length; i++) {
       const x = (i / (s.data.length - 1)) * w;
       const v = Math.max(yMin, Math.min(yMax, s.data[i]));
-      const y = h - ((v - yMin) / (yMax - yMin)) * (h - 22) - 4;
+      const y = yToPx(v);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke(); ctx.setLineDash([]);
@@ -759,7 +849,22 @@ function loop(now) {
   ctx.fillStyle = '#080c11'; ctx.fillRect(0, 0, w, h);
   if (viewMode === '3D') render3D(ctx, w, h); else render2D(ctx, w, h);
 
-  if (teleMode === 'CORRIDOR') {
+  if (teleMode === 'CYCLE') {
+    drawPlot('plot1', [
+      { data: histTargetCm, color: '#00e5ff', dash: [5, 3], width: 1.8 },
+      { data: histActualCm, color: '#00e676', width: 2.3 },
+    ], -1.5, 7.0, [
+      { y: 0.0, color: 'rgba(130,155,175,0.38)', label: '0cm' },
+      { y: 5.0, color: 'rgba(0,229,255,0.42)', label: '+5cm' },
+    ]);
+    drawPlot('plot2', [
+      { data: histTrigPulse, color: 'rgba(0,230,118,0.42)', type: 'pulse' },
+      { data: histCycCmdVx, color: '#b388ff', dash: [4, 3], width: 1.6 },
+      { data: histCycVelVx, color: '#ffb300', width: 2.2 },
+    ], -0.22, 0.22, [
+      { y: 0.0, color: 'rgba(130,155,175,0.32)', label: '0m/s' },
+    ]);
+  } else if (teleMode === 'CORRIDOR') {
     drawPlot('plot1', [
       { data: histLidarDist, color: '#00e5ff', width: 2.0 },
       { data: histCamDist, color: '#00e676', dash: [4, 3], width: 1.7 },
