@@ -116,6 +116,7 @@
       <button id="btnPatrol" class="btn" onclick="togglePatrol()">PATROL</button>
       <button id="btnTele" class="btn active" onclick="toggleTeleMode()">PLOT: CYCLE</button>
       <button id="btnAbort" class="btn" style="border-color:rgba(255,61,87,0.55);color:#ff6e7f;" onclick="abortCycle()">STOP</button>
+      <button id="btnExit" class="btn" style="border-color:rgba(255,61,87,0.85);background:rgba(255,61,87,0.16);color:#ff6e7f;font-weight:700;" onclick="exitSystem()">退出</button>
     </div>
 
     <div class="pills">
@@ -200,6 +201,11 @@
   </div>
 </div>
 
+<div id="exitOverlay" style="display:none;position:fixed;inset:0;z-index:99;background:rgba(8,12,17,0.92);align-items:center;justify-content:center;flex-direction:column;gap:12px;">
+  <div id="exitTitle" style="font-size:18px;font-weight:700;color:#ff6e7f;">正在安全退出系统...</div>
+  <div id="exitSub" style="font-size:12px;color:#9db4c9;">正在停止底盘驱动、停转激光雷达并释放 HP60C 相机与 BPU 资源</div>
+</div>
+
 <script>
 let viewMode = '3D';
 let followRobot = true;
@@ -230,6 +236,7 @@ let mapOffscreen = null;
 let wallPts3D = [];
 let mjpegPort = 8089;
 let mjpegStarted = false;
+let systemExiting = false;
 
 const MAX_PLOT = 160;
 const histTargetCm = new Array(MAX_PLOT).fill(0.0);
@@ -256,6 +263,14 @@ function connectWS() {
   };
   ws.onclose = () => {
     document.getElementById('connDot').classList.add('offline');
+    if (systemExiting) {
+      document.getElementById('modeBadge').textContent = 'EXITED';
+      const es = document.getElementById('exitTitle');
+      const eb = document.getElementById('exitSub');
+      if (es) { es.textContent = '系统已安全退出，资源已释放'; es.style.color = '#00e676'; }
+      if (eb) { eb.textContent = '所有 ROS2 节点、相机、雷达和底盘串口均已释放（可关闭窗口或重新启动）'; }
+      return;
+    }
     document.getElementById('modeBadge').textContent = 'RECONNECTING';
     setTimeout(connectWS, 1200);
   };
@@ -298,6 +313,17 @@ function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
 function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
 function toggleSlam() { sendWS({ type: 'cmd', name: 'TOGGLE_SLAM' }); }
 function abortCycle() { sendWS({ type: 'cmd', name: 'ABORT_CYCLE' }); }
+function exitSystem() {
+  if (systemExiting) return;
+  systemExiting = true;
+  const btn = document.getElementById('btnExit');
+  if (btn) { btn.disabled = true; btn.textContent = '退出中'; }
+  const ov = document.getElementById('exitOverlay');
+  if (ov) ov.style.display = 'flex';
+  document.getElementById('modeBadge').textContent = 'EXITING';
+  sendWS({ type: 'cmd', name: 'SHUTDOWN_ALL' });
+  setTimeout(() => { try { window.close(); } catch (e) {} }, 600);
+}
 function toggleTeleMode() {
   const order = ['CYCLE', 'CORRIDOR', 'PID'];
   teleMode = order[(order.indexOf(teleMode) + 1) % order.length];
@@ -323,6 +349,11 @@ function updatePlotTitles() {
 }
 
 function handlePacket(pkt) {
+  if (pkt.exiting) {
+    systemExiting = true;
+    const ov = document.getElementById('exitOverlay');
+    if (ov) ov.style.display = 'flex';
+  }
   if (pkt.mode) document.getElementById('modeBadge').textContent = pkt.mode;
   if (pkt.pose) {
     pose = pkt.pose;

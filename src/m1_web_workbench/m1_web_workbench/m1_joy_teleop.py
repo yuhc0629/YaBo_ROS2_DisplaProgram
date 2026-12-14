@@ -599,6 +599,7 @@ def main(args=None):
     finally:
         node.pub_cmd.publish(Twist())
         node.pub_buzzer.publish(Bool(data=False))
+        node.pub_rgb.publish(Int32(data=0))
         node.destroy_node()
         rclpy.shutdown()
 

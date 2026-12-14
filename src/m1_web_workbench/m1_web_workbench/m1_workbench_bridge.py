@@ -147,6 +147,7 @@ class M1WorkbenchBridgeNode(Node):
 
         self.slam_active = False
         self._carto_procs = []
+        self._shutting_down = False
 
         self.ui_cmds = deque()
         self.logs = deque(maxlen=10)
@@ -514,7 +515,67 @@ class M1WorkbenchBridgeNode(Node):
             self._start_slam()
         elif cmd == 'SLAM_OFF':
             self._stop_slam()
+        elif cmd == 'SHUTDOWN_ALL':
+            self._shutdown_all()
+            return
         self._log('CMD', f'Action -> {cmd}')
+
+    def _shutdown_all(self):
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self.get_logger().info('SHUTDOWN_ALL requested -> stopping motors, SLAM, sensors, and browser')
+        try:
+            self.pub_cmd.publish(Twist())
+        except Exception:
+            pass
+        self._stop_slam()
+        self._log('SYS', 'Shutdown requested -> freeing motors, LiDAR, camera, BPU & UI...')
+        try:
+            self.ws.broadcast({
+                'exiting': True,
+                'mode': 'EXITED',
+                'logs': list(self.logs),
+            })
+        except Exception:
+            pass
+
+        ppid = os.getppid()
+        candidates = [
+            Path.home() / 'ws_exhibition_web' / 'stop_web_exhibition.sh',
+            Path(__file__).resolve().parents[3] / 'stop_web_exhibition.sh',
+        ]
+        stop_script = next((p for p in candidates if p.is_file()), None)
+        if stop_script is not None:
+            subprocess.Popen(
+                ['bash', str(stop_script), str(ppid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        else:
+            fallback = (
+                f'sleep 0.35; '
+                f'pkill -TERM -f "[f]irefox.*127\\.0\\.0\\.1:8088" 2>/dev/null || true; '
+                f'pkill -TERM -f "[f]irefox.*--kiosk" 2>/dev/null || true; '
+                f'kill -INT {ppid} 2>/dev/null || true; '
+                f'sleep 2.0; '
+                f'for p in "[r]os2 launch m1_web_workbench" "[s]tart_web_exhibition" '
+                f'"[s]llidar_node" "[y]dlidar_ros2_driver_node" "[a]scamera_node" '
+                f'"[M]cnamu_driver_M1" "[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_workbench_bridge"; do '
+                f'pkill -TERM -f "$p" 2>/dev/null || true; done; sleep 2.0; '
+                f'for p in "[s]llidar_node" "[a]scamera_node" "[M]cnamu_driver_M1" '
+                f'"[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_workbench_bridge"; do '
+                f'pkill -KILL -f "$p" 2>/dev/null || true; done'
+            )
+            subprocess.Popen(
+                ['bash', '-c', fallback],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
 
     def _fuse_vision_with_lidar(self):
         gimbal_yaw = math.radians(self.gimbal_s1 - 90.0)
@@ -576,6 +637,8 @@ class M1WorkbenchBridgeNode(Node):
                 continue
 
     def broadcast(self):
+        if self._shutting_down:
+            return
         self._update_tf_pose()
         payload = {
             'mode': 'SLAM_LIVE' if self.slam_active else 'TURBO_FUSION',
