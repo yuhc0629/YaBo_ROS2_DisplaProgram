@@ -115,8 +115,7 @@
       <button class="btn" onclick="cycleVision()">[Y] VISION</button>
       <button id="btnPatrol" class="btn" onclick="togglePatrol()">PATROL</button>
       <button id="btnTele" class="btn active" onclick="toggleTeleMode()">PLOT: CYCLE</button>
-      <button id="btnAbort" class="btn" style="border-color:rgba(255,61,87,0.55);color:#ff6e7f;" onclick="abortCycle()">STOP</button>
-      <button id="btnExit" class="btn" style="border-color:rgba(255,61,87,0.85);background:rgba(255,61,87,0.16);color:#ff6e7f;font-weight:700;" onclick="exitSystem()">退出</button>
+      <button id="btnStop" class="btn" style="border-color:rgba(255,61,87,0.85);background:rgba(255,61,87,0.16);color:#ff6e7f;font-weight:700;" onclick="exitSystem()">STOP</button>
     </div>
 
     <div class="pills">
@@ -312,12 +311,11 @@ function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', n
 function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
 function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
 function toggleSlam() { sendWS({ type: 'cmd', name: 'TOGGLE_SLAM' }); }
-function abortCycle() { sendWS({ type: 'cmd', name: 'ABORT_CYCLE' }); }
 function exitSystem() {
   if (systemExiting) return;
   systemExiting = true;
-  const btn = document.getElementById('btnExit');
-  if (btn) { btn.disabled = true; btn.textContent = '退出中'; }
+  const btn = document.getElementById('btnStop');
+  if (btn) { btn.disabled = true; btn.textContent = 'EXITING'; }
   const ov = document.getElementById('exitOverlay');
   if (ov) ov.style.display = 'flex';
   document.getElementById('modeBadge').textContent = 'EXITING';
