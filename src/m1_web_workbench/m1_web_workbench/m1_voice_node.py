@@ -110,8 +110,6 @@ class M1VoiceNode(Node):
         self.state_lock = threading.Lock()
         self.latest_dets = {'ts': 0.0, 'targets': []}
         self.lidar_front = 9.9
-        self.prev_cyc_state = 'READY'
-        self.cycle_announced = False
 
         self.wakeup_until = 0.0
         self.mute_mic_until = 0.0
@@ -125,7 +123,6 @@ class M1VoiceNode(Node):
 
         self.speak_q = queue.Queue(maxsize=4)
 
-        self.sub_cycle = self.create_subscription(String, '/workbench/cycle_status', self.cycle_cb, 10)
         self.sub_det = self.create_subscription(String, '/workbench/detections', self.det_cb, 5)
         self.sub_alert = self.create_subscription(Float32, '/workbench/corridor_alert', self.alert_cb, 5)
         self.sub_cmd = self.create_subscription(String, '/workbench/command', self.wb_cmd_cb, 10)
@@ -289,28 +286,6 @@ class M1VoiceNode(Node):
             keys += ['also_conf', _cls_wav(best_conf)]
             cap += f' | 置信最高: {cn_conf}'
         self._enqueue_speech(keys, cap, flush=True)
-
-    def cycle_cb(self, msg: String):
-        try:
-            st = json.loads(msg.data)
-        except Exception:
-            return
-        cur = str(st.get('state', 'READY'))
-        prev = self.prev_cyc_state
-        if cur == prev:
-            return
-        self.prev_cyc_state = cur
-
-        if cur == 'FWD_5CM':
-            self.cycle_announced = True
-            self._enqueue_speech(['fwd_5cm'], '收到右手握拳，前进 5cm', flush=True)
-        elif cur == 'HOLD_3S':
-            self._enqueue_speech(['hold_3s'], '已到位 +5cm，保持 3 秒', flush=False)
-        elif cur == 'RETURN_0':
-            self._enqueue_speech(['return_origin'], '延时结束，自动回归原点', flush=False)
-        elif cur == 'READY' and prev in ('COOLDOWN', 'SETTLING') and self.cycle_announced:
-            self.cycle_announced = False
-            self._enqueue_speech(['rearmed'], '已回原点，等待下一次右手握拳', flush=False)
 
     def det_cb(self, msg: String):
         try:
