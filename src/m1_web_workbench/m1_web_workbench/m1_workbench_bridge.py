@@ -139,6 +139,12 @@ class M1WorkbenchBridgeNode(Node):
             'gesture': 'NONE', 'handedness': 'NONE', 'is_right_fist': False, 'gest_conf': 0.0,
             'cycles': 0, 'peak_cm': 0.0, 'last_error_cm': 0.0, 'trigger_pulse': 0.0,
         }
+        self.voice_status = {
+            'serial_ok': False, 'asr_ok': False,
+            'wakeup_active': False, 'speaking': False,
+            'last_heard': '', 'last_spoken': '',
+        }
+        self._last_voice_logged = ('', '')
         self.scan_ver = 0
         self.sent_scan_ver = -1
         self.latest_map = None
@@ -169,6 +175,7 @@ class M1WorkbenchBridgeNode(Node):
         self.create_subscription(String, '/workbench/detections', self.det_cb, 5)
         self.create_subscription(String, '/workbench/teleop_status', self.teleop_cb, 10)
         self.create_subscription(String, '/workbench/cycle_status', self.cycle_cb, 20)
+        self.create_subscription(String, '/workbench/voice_status', self.voice_cb, 10)
         self.create_subscription(String, '/workbench/command', self.wb_cmd_cb, 10)
 
         self.pub_wb_cmd = self.create_publisher(String, '/workbench/command', 10)
@@ -503,6 +510,22 @@ class M1WorkbenchBridgeNode(Node):
         except Exception:
             pass
 
+    def voice_cb(self, msg: String):
+        try:
+            v = json.loads(msg.data)
+            self.voice_status = v
+            pair = (str(v.get('last_heard', '')), str(v.get('last_spoken', '')))
+            if pair != self._last_voice_logged and (pair[0] or pair[1]):
+                self._last_voice_logged = pair
+                if pair[0] and pair[1]:
+                    self._log('VOICE', f'"{pair[0]}" -> {pair[1]}')
+                elif pair[1]:
+                    self._log('VOICE', pair[1])
+                elif pair[0]:
+                    self._log('VOICE', f'Heard: {pair[0]}')
+        except Exception:
+            pass
+
     def wb_cmd_cb(self, msg: String):
         cmd = msg.data.strip()
         self.ui_cmds.append(cmd)
@@ -563,10 +586,10 @@ class M1WorkbenchBridgeNode(Node):
                 f'sleep 2.0; '
                 f'for p in "[r]os2 launch m1_web_workbench" "[s]tart_web_exhibition" '
                 f'"[s]llidar_node" "[y]dlidar_ros2_driver_node" "[a]scamera_node" '
-                f'"[M]cnamu_driver_M1" "[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_workbench_bridge"; do '
+                f'"[M]cnamu_driver_M1" "[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_voice_node" "[m]1_workbench_bridge"; do '
                 f'pkill -TERM -f "$p" 2>/dev/null || true; done; sleep 2.0; '
                 f'for p in "[s]llidar_node" "[a]scamera_node" "[M]cnamu_driver_M1" '
-                f'"[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_workbench_bridge"; do '
+                f'"[h]p60c_vision_node" "[m]1_joy_teleop" "[m]1_voice_node" "[m]1_workbench_bridge"; do '
                 f'pkill -KILL -f "$p" 2>/dev/null || true; done'
             )
             subprocess.Popen(
@@ -650,6 +673,7 @@ class M1WorkbenchBridgeNode(Node):
             'voltage': self.voltage,
             'teleop': self.teleop,
             'cycle': self.cycle_status,
+            'voice': self.voice_status,
             'hz': {k: v.hz() for k, v in self.rates.items()},
             'lidar': self.lidar_summary,
             'vision': self._fuse_vision_with_lidar(),

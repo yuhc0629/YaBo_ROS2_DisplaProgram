@@ -14,6 +14,7 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*')),
         (os.path.join('share', package_name, 'web'), glob('web/*')),
+        (os.path.join('share', package_name, 'audio'), glob('audio/*.wav')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -26,6 +27,7 @@ setup(
             'm1_joy_teleop = m1_web_workbench.m1_joy_teleop:main',
             'hp60c_vision_node = m1_web_workbench.hp60c_vision_node:main',
             'm1_workbench_bridge = m1_web_workbench.m1_workbench_bridge:main',
+            'm1_voice_node = m1_web_workbench.m1_voice_node:main',
         ],
     },
 )

@@ -41,6 +41,7 @@ def generate_launch_description():
 
     enable_camera = LaunchConfiguration('enable_camera')
     enable_slam = LaunchConfiguration('enable_slam')
+    enable_voice = LaunchConfiguration('enable_voice')
     require_deadman = LaunchConfiguration('require_deadman')
     http_port = LaunchConfiguration('http_port')
     mjpeg_port = LaunchConfiguration('mjpeg_port')
@@ -55,6 +56,8 @@ def generate_launch_description():
                               description='Launch Angstrong HP60C depth camera + vision node'),
         DeclareLaunchArgument('enable_slam', default_value='false',
                               description='Auto-start Cartographer 2D SLAM (toggleable anytime at runtime)'),
+        DeclareLaunchArgument('enable_voice', default_value='true',
+                              description='Launch offline Chinese voice wakeup, ASR, and TTS announcer'),
         DeclareLaunchArgument('require_deadman', default_value='false',
                               description='True = hold R1 to drive; False = press Btn9 to toggle unlock'),
         DeclareLaunchArgument('http_port', default_value='8088',
@@ -147,5 +150,14 @@ def generate_launch_description():
                 'carto_cfg_dir': carto_cfg_dir,
                 'slam_autostart': enable_slam,
             }],
+        ),
+
+        # 8. Offline Chinese Voice Wakeup (/dev/myspeech), Vosk ASR, and Exhibition TTS Announcer
+        Node(
+            package='m1_web_workbench',
+            executable='m1_voice_node',
+            name='m1_voice_node',
+            output='screen',
+            condition=IfCondition(enable_voice),
         ),
     ])

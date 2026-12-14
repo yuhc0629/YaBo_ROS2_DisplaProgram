@@ -122,6 +122,7 @@
       <div id="pillVolt" class="pill ok">BAT --.-V</div>
       <div id="pillArm" class="pill danger">DRIVE: LOCKED</div>
       <div id="pillFsm" class="pill ok">FIST: READY</div>
+      <div id="pillVoice" class="pill ok" style="cursor:pointer;" title="点击播报前方识别物体" onclick="queryFrontVoice()">VOICE: READY</div>
       <div id="pillBpu" class="pill cyan">BPU --ms</div>
       <div id="pillHz" class="pill">SCAN --Hz</div>
     </div>
@@ -311,6 +312,7 @@ function clearTrail() { cloudTrail = []; pathTrail = []; sendWS({ type: 'cmd', n
 function cycleVision() { sendWS({ type: 'cmd', name: 'CYCLE_VISION' }); }
 function togglePatrol() { sendWS({ type: 'cmd', name: 'TOGGLE_PATROL' }); }
 function toggleSlam() { sendWS({ type: 'cmd', name: 'TOGGLE_SLAM' }); }
+function queryFrontVoice() { sendWS({ type: 'cmd', name: 'VOICE_QUERY_FRONT' }); }
 function exitSystem() {
   if (systemExiting) return;
   systemExiting = true;
@@ -437,6 +439,23 @@ function handlePacket(pkt) {
 
   const bpuMs = Number(visionMeta.bpu_ms || 0);
   document.getElementById('pillBpu').textContent = bpuMs > 0 ? `BPU ${bpuMs.toFixed(1)}ms` : 'BPU STANDBY';
+
+  const pv2 = document.getElementById('pillVoice');
+  if (pkt.voice && pv2) {
+    if (pkt.voice.speaking) {
+      pv2.textContent = 'SPEAKING';
+      pv2.className = 'pill cyan';
+    } else if (pkt.voice.wakeup_active) {
+      pv2.textContent = 'VOICE: LISTENING';
+      pv2.className = 'pill warn';
+    } else if (pkt.voice.asr_ok || pkt.voice.serial_ok) {
+      pv2.textContent = 'VOICE: READY';
+      pv2.className = 'pill ok';
+    } else {
+      pv2.textContent = 'VOICE: INIT';
+      pv2.className = 'pill';
+    }
+  }
 
   const pf = document.getElementById('pillFsm');
   const cycSt = cycleInfo.state || 'READY';

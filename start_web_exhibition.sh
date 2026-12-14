@@ -21,7 +21,7 @@ fi
 echo "[Plan A] Stopping conflicting factory/previous processes (current session only)..."
 pkill -TERM -f "[r]os2 launch m1_web_workbench" 2>/dev/null || true
 pkill -TERM -f "[r]os2 launch m1_rviz_rgbd_slam" 2>/dev/null || true
-for pat in "[M]cnamu_driver_M1" "[y]ahboom_joy_M1" "[y]ahboomcar_joy_launch.py" "[j]oy_node" "[s]llidar_node" "[y]dlidar_ros2_driver_node" "[a]scamera_node" "[m]1_workbench_bridge" "[h]p60c_vision_node" "[c]artographer_node" "[c]artographer_occupancy_grid_node" "[r]obot_state_publisher" "[j]oint_state_publisher" "[s]tatic_transform_publisher" "[m]1_joy_teleop" "[r]viz2" "[f]irefox.*127\.0\.0\.1:8088" "[f]irefox.*--kiosk"; do
+for pat in "[M]cnamu_driver_M1" "[y]ahboom_joy_M1" "[y]ahboomcar_joy_launch.py" "[j]oy_node" "[s]llidar_node" "[y]dlidar_ros2_driver_node" "[a]scamera_node" "[m]1_workbench_bridge" "[h]p60c_vision_node" "[c]artographer_node" "[c]artographer_occupancy_grid_node" "[r]obot_state_publisher" "[j]oint_state_publisher" "[s]tatic_transform_publisher" "[m]1_joy_teleop" "[m]1_voice_node" "[a]record.*plughw" "[a]play.*m1_voice_play" "[r]viz2" "[f]irefox.*127\.0\.0\.1:8088" "[f]irefox.*--kiosk"; do
   pkill -TERM -f "$pat" 2>/dev/null || true
 done
 sleep 2
