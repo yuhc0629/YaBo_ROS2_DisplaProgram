@@ -48,8 +48,25 @@ ros2 launch m1_web_workbench m1_web_exhibition.launch.py   lidar_type:="$LIDAR" 
 ROS_PID=$!
 FIREFOX_PID=""
 
+# Guard against late-booting factory handle_control.sh (t~19s) spawning a second Mcnamu_driver_M1
+(
+  for _ in $(seq 1 18); do
+    pkill -TERM -f "[y]ahboomcar_joy_launch.py" 2>/dev/null || true
+    pkill -TERM -f "[y]ahboom_joy_M1" 2>/dev/null || true
+    for dp in $(pgrep -f "[M]cnamu_driver_M1" 2>/dev/null || true); do
+      ppid=$(ps -o ppid= -p "$dp" 2>/dev/null | tr -d ' ')
+      if [ -n "$ppid" ] && [ "$ppid" != "$ROS_PID" ]; then
+        kill -TERM "$dp" 2>/dev/null || true
+      fi
+    done
+    sleep 2
+  done
+) &
+GUARD_PID=$!
+
 cleanup() {
   echo "[Plan A] Shutting down workbench & freeing resources..."
+  [ -n "$GUARD_PID" ] && kill "$GUARD_PID" 2>/dev/null || true
   [ -n "$FIREFOX_PID" ] && kill "$FIREFOX_PID" 2>/dev/null || true
   if [ -n "$ROS_PID" ] && kill -0 "$ROS_PID" 2>/dev/null; then
     kill -INT "$ROS_PID" 2>/dev/null || true
