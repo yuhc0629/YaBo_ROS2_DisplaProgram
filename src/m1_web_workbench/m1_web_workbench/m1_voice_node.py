@@ -166,6 +166,18 @@ class M1VoiceNode(Node):
                 pass
         self.speak_q.put((keys, caption))
 
+    def _resolve_audio_dev(self) -> str:
+        try:
+            cards = Path('/proc/asound/cards').read_text(encoding='utf-8', errors='ignore')
+            for line in cards.splitlines():
+                if 'USB-Audio' in line or 'USB Audio' in line:
+                    tok = line.strip().split()[0]
+                    if tok.isdigit():
+                        return f'plughw:{tok},0'
+        except Exception:
+            pass
+        return self.audio_dev
+
     def _speaker_worker(self):
         gap = b'\x00' * (16000 * 2 * 35 // 1000)  # 35ms natural spacing
         tmp_wav = '/tmp/m1_voice_play.wav'
@@ -200,8 +212,9 @@ class M1VoiceNode(Node):
                 self.mute_mic_until = max(self.mute_mic_until, time.monotonic() + dur + 0.40)
 
             try:
+                adev = self._resolve_audio_dev()
                 res = subprocess.run(
-                    ['aplay', '-D', self.audio_dev, '-q', tmp_wav],
+                    ['aplay', '-D', adev, '-q', tmp_wav],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=max(4.0, dur + 3.0),
@@ -429,7 +442,6 @@ class M1VoiceNode(Node):
         try:
             model = vosk.Model(self.vosk_model_dir)
             rec = vosk.KaldiRecognizer(model, 16000, json.dumps(ASR_GRAMMAR, ensure_ascii=False))
-            self.asr_ok = True
             self.get_logger().info(f'Loaded offline Vosk CN grammar ASR: {self.vosk_model_dir}')
         except Exception as exc:
             self.get_logger().error(f'Failed to load Vosk model: {exc}')
@@ -442,9 +454,11 @@ class M1VoiceNode(Node):
 
         while self.running and rclpy.ok():
             proc = None
+            got_audio = False
             try:
+                adev = self._resolve_audio_dev()
                 proc = subprocess.Popen(
-                    ['arecord', '-D', self.audio_dev, '-q', '-t', 'raw', '-f', 'S16_LE', '-r', '16000', '-c', '1'],
+                    ['arecord', '-D', adev, '-q', '-t', 'raw', '-f', 'S16_LE', '-r', '16000', '-c', '1'],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                 )
@@ -456,6 +470,9 @@ class M1VoiceNode(Node):
                     data = proc.stdout.read(frame_bytes)
                     if not data or len(data) < frame_bytes:
                         break
+                    if not got_audio:
+                        got_audio = True
+                        self.asr_ok = True
                     if time.monotonic() < self.mute_mic_until:
                         ring.clear()
                         speech_hist.clear()
@@ -523,8 +540,8 @@ class M1VoiceNode(Node):
                             rec.Reset()
             except Exception as exc:
                 self.get_logger().warn(f'Mic ASR loop retrying: {exc}')
-                time.sleep(2.0)
             finally:
+                self.asr_ok = False
                 if proc is not None:
                     try:
                         proc.terminate()
@@ -534,6 +551,8 @@ class M1VoiceNode(Node):
                             proc.kill()
                         except Exception:
                             pass
+            if self.running:
+                time.sleep(3.0)
 
     def _publish_status(self):
         now = time.monotonic()
